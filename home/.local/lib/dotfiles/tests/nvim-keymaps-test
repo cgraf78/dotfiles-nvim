@@ -431,7 +431,9 @@ result=$(_nvim_vscode_keys '
   local rhs = vim.fn.maparg("<C-q>", "n")
   vim.api.nvim_buf_set_lines(0, 0, -1, false, {"abc"})
   vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("gg0<C-q>", true, false, true), "xt", false)
-  print((rhs == "" and "<empty>" or rhs) .. "|" .. vim.fn.mode())
+  -- mode() is a raw CTRL-V here. Headless print() wrote it as "^V" before
+  -- Neovim 0.13 and as the raw byte since, so translate it explicitly.
+  print((rhs == "" and "<empty>" or rhs) .. "|" .. vim.fn.strtrans(vim.fn.mode()))
 ')
 _assert_eq "visual block: Ctrl-Q is explicitly preserved when Ctrl-V pastes" "<C-V>|^V" "$result"
 
@@ -533,13 +535,18 @@ _assert_eq_realpath_lines "save: Ctrl-N then Ctrl-S leaves no unnamed buffer" "$
 NVIM_CTRL_S_UNNAMED_TMP=$(_tmpdir)
 NVIM_CTRL_S_UNNAMED_FILE="$NVIM_CTRL_S_UNNAMED_TMP/new.txt"
 export NVIM_CTRL_S_UNNAMED_FILE
+# Record every prompt and print them after the save: since Neovim 0.13, a
+# headless print() followed by a silent :write emits a stray blank line on
+# stdout.
 result=$(_nvim_vscode_keys "
   vim.api.nvim_buf_set_lines(0, 0, -1, false, {'new buffer'})
+  local prompts = {}
   vim.ui.input = function(opts, callback)
-    print(opts.prompt .. '|' .. tostring(opts.completion))
+    prompts[#prompts + 1] = opts.prompt .. '|' .. tostring(opts.completion)
     callback(vim.env.NVIM_CTRL_S_UNNAMED_FILE)
   end
   vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes('<C-s>', true, false, true), 'xt', false)
+  print(table.concat(prompts, ';'))
   print(vim.api.nvim_buf_get_name(0))
   print(table.concat(vim.fn.readfile(vim.env.NVIM_CTRL_S_UNNAMED_FILE), '|'))
 ")
