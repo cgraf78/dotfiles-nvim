@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   shell:
-    uses: cgraf78/actions/.github/workflows/shell-ci.yml@e470913149f423b4a0211fac3e5cd2b1331d9b5f
+    uses: cgraf78/actions/.github/workflows/shell-ci.yml@8740a773bbf3470175649ed1cbd7db69b19f0a68
     with:
       setup: none
       matrix-set: full
@@ -63,7 +63,7 @@ jobs:
           GIT_CONFIG_VALUE_0: main
         with:
           persist-credentials: false
-      - uses: cgraf78/actions/.github/actions/verify-consumer-sync@e470913149f423b4a0211fac3e5cd2b1331d9b5f
+      - uses: cgraf78/actions/.github/actions/verify-consumer-sync@8740a773bbf3470175649ed1cbd7db69b19f0a68
 
       - name: Verify public repository and license
         env:
