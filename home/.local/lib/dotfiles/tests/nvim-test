@@ -204,7 +204,7 @@ _run_nvim_startup() {
   printf '%s\n' "$timeout_seconds" >>"$startup_mock_log"
 
   if [[ $(wc -l <"$startup_mock_log") -eq 1 ||
-  "$startup_mock_timeout_kind" == watchdog-always ]]; then
+    "$startup_mock_timeout_kind" == watchdog-always ]]; then
     if [[ "$startup_mock_timeout_kind" == watchdog* &&
       -n "${DOT_TEST_TIMEOUT_EXPIRED_FILE:-}" ]]; then
       : >"$DOT_TEST_TIMEOUT_EXPIRED_FILE"
