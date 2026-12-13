@@ -264,9 +264,9 @@ if [[ -e $NVIM_TEST_GRAPH_MARKER ]]; then
   for required_plugin in lazy.nvim LazyVim nvim-workspace; do
     awk -F '\t' -v name="$required_plugin" '$1 == name { found=1 } END { exit !found }' \
       "$NVIM_TEST_GRAPH_INVENTORY" || {
-      echo "installed editor plugin graph is empty or incomplete: $required_plugin" >&2
-      exit 1
-    }
+        echo "installed editor plugin graph is empty or incomplete: $required_plugin" >&2
+        exit 1
+      }
   done
   while IFS=$'\t' read -r plugin_name plugin_path extra; do
     [[ $plugin_name =~ ^[A-Za-z0-9._-]+$ && $plugin_path == /* && -z ${extra:-} ]] || {
