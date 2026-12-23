@@ -177,10 +177,12 @@ _nvim_lazy_lock_acquire() {
 
 # Whether the plugin tree is free to change: true only when it is certain that no
 # editor runs. A defunct nvim has exited and holds no files; it only waits for
-# its parent to collect it, which a long-lived parent may not do for hours.
+# its parent to collect it, which a long-lived parent may not do for hours. Other
+# users' editors have plugin trees of their own. Counting them would let accounts
+# whose updates are scheduled for the same minute make each other skip.
 _nvim_idle() {
   local pids pid state rc=0
-  pids=$(pgrep -x nvim 2>/dev/null) || rc=$?
+  pids=$(pgrep -u "$(id -u)" -x nvim 2>/dev/null) || rc=$?
   [[ "$rc" -ne 1 ]] || return 0
   [[ "$rc" -eq 0 && -n "$pids" ]] || return 1
 

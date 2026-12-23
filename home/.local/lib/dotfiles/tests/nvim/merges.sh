@@ -47,6 +47,10 @@ NVIM
   {
     printf '#!%s\n' "${BASH:-$(command -v bash)}"
     cat <<'PGREP'
+# Another user's editor matches only a search that is not limited to this user.
+if [ -n "${DOT_TEST_PGREP_OTHER_USER:-}" ]; then
+  case " $* " in *" -u $(id -u) "*) exit 1 ;; esac
+fi
 # A match is this suite's live shell unless a case names other processes.
 printf '%s\n' ${DOT_TEST_PGREP_PIDS:-$DOT_TEST_LIVE_PID}
 if [ -n "${DOT_TEST_PGREP_SEQUENCE:-}" ]; then
@@ -108,6 +112,14 @@ PGREP
     _run_nvim_merge_for_test
   _assert_eq "nvim merge: does not update plugins beneath a running editor" \
     "" "$(cat "$nvim_log")"
+
+  : >"$nvim_log"
+  HOME="$nvim_home" XDG_STATE_HOME="$nvim_state" XDG_DATA_HOME="$nvim_data" \
+    PATH="$nvim_bin:$PATH" DOT_TEST_NVIM_LOCK="$nvim_lock" \
+    DOT_TEST_NVIM_LOG="$nvim_log" DOT_TEST_PGREP_STATUS=0 \
+    DOT_TEST_PGREP_OTHER_USER=1 _run_nvim_merge_for_test
+  _assert_contains "nvim merge: another user's editor does not delay updates" \
+    "+Lazy! update" "$(cat "$nvim_log")"
 
   # A parent that replaced itself with sleep never collects its exited child. The
   # child outlives that replacement, or Bash would still collect it.
