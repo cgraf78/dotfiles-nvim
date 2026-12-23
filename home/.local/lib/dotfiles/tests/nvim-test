@@ -489,6 +489,35 @@ EOF
       "false|aXYZb|true" "$result"
   fi
 
+  # Opening the editor must leave the settings file alone: it is tracked, and a
+  # changed checkout stops scheduled updates. LazyVim records there which of
+  # its news it has shown, so give it a record that no release matches. It
+  # looks from a callback scheduled on VeryLazy; one scheduled later runs after.
+  # A LazyVim release that changes the file's format or renames a listed extra
+  # fails this too: commit the file as LazyVim rewrites it.
+  settings_probe=$(_tmpdir)
+  sed 's/"NEWS.md": "[0-9]*"/"NEWS.md": "1"/' "$NVIM_TEST_LAZYVIM_JSON" \
+    >"$settings_probe/lazyvim.json"
+  cp "$settings_probe/lazyvim.json" "$settings_probe/before.json"
+  cat >"$settings_probe/probe.lua" <<'EOF'
+vim.api.nvim_exec_autocmds("User", { pattern = "VeryLazy", modeline = false })
+local looked = false
+vim.schedule(function()
+  looked = true
+end)
+vim.wait(10000, function()
+  return looked
+end)
+local news = LazyVim.config.json.data.news["NEWS.md"]
+vim.fn.writefile({ looked and "looked" or "timed out", tostring(news) }, vim.env.NVIM_TEST_PROBE_FILE)
+EOF
+  NVIM_TEST_LAZYVIM_JSON="$settings_probe/lazyvim.json" \
+    _nvim_full_config_probe "$settings_probe/result" "$settings_probe/probe.lua"
+  _assert_file_content "startup: LazyVim reads the settings file with an old news record" \
+    $'looked\n1' "$settings_probe/result"
+  _assert_file_content "startup: opening the editor does not rewrite the settings file" \
+    "$(<"$settings_probe/before.json")" "$settings_probe/lazyvim.json"
+
   # Loading a plugin makes lazy.nvim replace its spec-key stubs with real
   # mappings, which used to revert VSCode bindings set on VeryLazy. Load
   # every remaining plugin through the loader the key and event triggers
