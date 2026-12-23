@@ -175,6 +175,26 @@ _nvim_lazy_lock_acquire() {
   return 1
 }
 
+# Whether the plugin tree is free to change: true only when it is certain that no
+# editor runs. A defunct nvim has exited and holds no files; it only waits for
+# its parent to collect it, which a long-lived parent may not do for hours.
+_nvim_idle() {
+  local pids pid state rc=0
+  pids=$(pgrep -x nvim 2>/dev/null) || rc=$?
+  [[ "$rc" -ne 1 ]] || return 0
+  [[ "$rc" -eq 0 && -n "$pids" ]] || return 1
+
+  for pid in $pids; do
+    state=$(LC_ALL=C ps -o stat= -p "$pid" 2>/dev/null) || state=""
+    case "$state" in
+      *Z*) ;;
+      # No state: it exited since pgrep, unless ps itself failed.
+      '') ! kill -0 "$pid" 2>/dev/null || return 1 ;;
+      *) return 1 ;;
+    esac
+  done
+}
+
 # Rebuild outdated Tree-sitter parsers: PLUGIN_DIR SITE_DIR PREVIOUS LOCKED_AT.
 # PREVIOUS is the plugin's commit before this update, or empty. LOCKED_AT is
 # $SECONDS when the lock was taken: editors give up waiting on it after 300 s, so
@@ -205,14 +225,12 @@ merge() {
   # Termux owns Neovim through its native package path. Running Lazy's
   # unattended desktop/server update during Android bootstrap is not portable.
   dot_hook_platform_match android && return 0
-  local config="$HOME/.config/nvim/init.lua" data lazy lock probe_rc nvim_rc
+  local config="$HOME/.config/nvim/init.lua" data lazy lock nvim_rc
   local treesitter previous locked_at
 
   [[ -r "$config" ]] || return 0
   command -v pgrep >/dev/null 2>&1 || return 0
-  probe_rc=0
-  pgrep -x nvim >/dev/null 2>&1 || probe_rc=$?
-  [[ "$probe_rc" -eq 1 ]] || return 0
+  _nvim_idle || return 0
 
   # Match Neovim's stdpath defaults while rejecting relative XDG values.
   data="${XDG_DATA_HOME:-}"
@@ -225,9 +243,7 @@ merge() {
 
   # Recheck after acquiring the lock. A Neovim that starts in the interval
   # above blocks in config.lazy-update-lock, and this probe then defers.
-  probe_rc=0
-  pgrep -x nvim >/dev/null 2>&1 || probe_rc=$?
-  if [[ "$probe_rc" -ne 1 ]]; then
+  if ! _nvim_idle; then
     _nvim_lazy_lock_release
     trap - EXIT HUP INT QUIT TERM
     return 0
