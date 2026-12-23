@@ -251,7 +251,7 @@ _assert_eq "sync: publishes queries of a newly required language without a parse
 
 echo '=== treesitter: update hook ==='
 
-# The hook with a stand-in for `Lazy! update` that moves the plugin to NEW and
+# The hook with a stand-in for the plugin update that moves the plugin to NEW and
 # quits at once, as lazy.nvim did while its parser rebuild was still running.
 hook_home=$root/home
 mkdir -p "$hook_home/bin" "$hook_home/.config"
@@ -260,7 +260,7 @@ cat >"$hook_home/bin/nvim" <<EOF
 #!${BASH:-/bin/bash}
 [[ -d \$XDG_DATA_HOME/nvim/lazy/lazy.nvim.update.lock ]] || exit 88
 case " \$* " in
-  *'+Lazy! update'*) exec git -C "\$XDG_DATA_HOME/nvim/lazy/nvim-treesitter" checkout -q "\$HOOK_TARGET" ;;
+  *config.lazy-update*) exec git -C "\$XDG_DATA_HOME/nvim/lazy/nvim-treesitter" checkout -q "\$HOOK_TARGET" ;;
 esac
 exec "$NVIM_TEST_BIN" "\$@"
 EOF
@@ -299,6 +299,82 @@ _assert_contains "hook: reports the failed rebuild" \
   "Tree-sitter: could not rebuild lua; kept nvim-treesitter at ${old:0:8}" "$output"
 _assert_eq "hook: releases its lock after a failed rebuild" no \
   "$([[ -e $data/nvim/lazy/lazy.nvim.update.lock ]] && echo yes || echo no)"
+
+echo '=== treesitter: failed plugin updates ==='
+
+# A real Neovim with a stand-in for lazy.nvim whose update ends as MODE says.
+# Like the original, it records a failed git only if it does not stream output.
+lazy_stub=$root/lazy-stub
+mkdir -p "$lazy_stub/lua/lazy/core"
+cat >"$lazy_stub/lua/lazy/manage.lua" <<'LUA'
+return { update = function(opts)
+  assert(opts.wait)
+  local config, mode = require("lazy.core.config"), vim.env.LAZY_STUB_MODE
+  if mode == "abort" then error("no branch") end
+  config.plugins.bad.failed = mode == "fail" and not config.options.headless.process
+  config.plugins.worse.failed = config.plugins.bad.failed
+  -- A plugin the updated spec adds is installed on the next start.
+  config.plugins.new = { _ = { installed = false } }
+  if mode == "noise" then
+    local called = false
+    vim.schedule(function() called = true error("unrelated") end)
+    vim.wait(5000, function() return called end)
+  end
+  io.write("updated the others\n")
+end }
+LUA
+cat >"$lazy_stub/lua/lazy/core/config.lua" <<'LUA'
+return {
+  options = { headless = { process = true } },
+  plugins = {
+    bad = { _ = { installed = true } },
+    good = { _ = { installed = vim.env.LAZY_STUB_MODE ~= "missing" } },
+    worse = { _ = { installed = true } },
+  },
+}
+LUA
+cat >"$lazy_stub/lua/lazy/core/plugin.lua" <<'LUA'
+return { has_errors = function(plugin) return plugin.failed or false end }
+LUA
+cat >"$hook_home/bin/nvim" <<EOF
+#!${BASH:-/bin/bash}
+case " \$* " in
+  *config.lazy-update*) set -- --clean --cmd "set rtp^=$lazy_stub,\${LAZY_STUB_CONFIG-$config}" "\$@" ;;
+esac
+exec "$NVIM_TEST_BIN" "\$@"
+EOF
+
+_fixture "$fits"
+FAKE_TS_MODE=ok LAZY_STUB_MODE=ok _hook
+_assert_eq "hook: a clean plugin update succeeds" "0" "$rc"
+_assert_not_contains "hook: a clean plugin update reports no failure" "Could not update" "$output"
+
+_fixture "$fits"
+FAKE_TS_MODE=ok LAZY_STUB_MODE=noise _hook
+_assert_contains "hook: the fixture reports an unrelated error" "unrelated" "$output"
+_assert_eq "hook: another plugin's error during a clean update does not fail it" "0" "$rc"
+
+_fixture "$fits"
+FAKE_TS_MODE=ok LAZY_STUB_MODE=fail _hook
+_assert_eq "hook: a failed plugin update fails the hook, after rebuilding parsers" "1|r2" \
+  "$rc|$(_revision)"
+_assert_contains "hook: names the plugins that failed" \
+  "Could not update plugins: bad, worse" "$output"
+
+_fixture "$fits"
+FAKE_TS_MODE=ok LAZY_STUB_MODE=missing _hook
+_assert_eq "hook: a plugin that did not install fails the hook" "1" "$rc"
+_assert_contains "hook: names the missing plugin" "Could not update plugins: good" "$output"
+_assert_contains "hook: a missing plugin does not hold back the others" "updated the others" "$output"
+
+_fixture "$fits"
+FAKE_TS_MODE=ok LAZY_STUB_MODE=abort _hook
+_assert_eq "hook: an update that breaks off fails the hook" "1" "$rc"
+_assert_contains "hook: says why the update broke off" "no branch" "$output"
+
+_fixture "$fits"
+FAKE_TS_MODE=ok LAZY_STUB_MODE=ok LAZY_STUB_CONFIG='' _hook
+_assert_eq "hook: a missing update module fails the hook" "1" "$rc"
 
 echo '=== treesitter: lazy.nvim build step ==='
 

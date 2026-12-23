@@ -92,7 +92,7 @@ PGREP
   _assert_eq "nvim merge: idle update succeeds in strict extension worker" \
     "0" "$nvim_strict_status"
   _assert_eq "nvim merge: updates plugins headlessly when the editor is idle" \
-    "--headless --cmd lua vim.g.disable_session_restore = true +Lazy! update +qa" \
+    "--headless --cmd lua vim.g.disable_session_restore = true +$_NVIM_UPDATE_PLUGINS +qa" \
     "$(cat "$nvim_log")"
   _assert_eq "nvim merge: releases its lock after updating" "no" \
     "$(test -d "$nvim_lock" && printf yes || printf no)"
@@ -119,7 +119,7 @@ PGREP
     DOT_TEST_NVIM_LOG="$nvim_log" DOT_TEST_PGREP_STATUS=0 \
     DOT_TEST_PGREP_OTHER_USER=1 _run_nvim_merge_for_test
   _assert_contains "nvim merge: another user's editor does not delay updates" \
-    "+Lazy! update" "$(cat "$nvim_log")"
+    "+$_NVIM_UPDATE_PLUGINS" "$(cat "$nvim_log")"
 
   # A parent that replaced itself with sleep never collects its exited child. The
   # child outlives that replacement, or Bash would still collect it.
@@ -142,7 +142,7 @@ PGREP
     DOT_TEST_NVIM_LOG="$nvim_log" DOT_TEST_PGREP_STATUS=0 \
     DOT_TEST_PGREP_PIDS=$nvim_defunct_pid _run_nvim_merge_for_test
   _assert_contains "nvim merge: a defunct editor does not delay updates" \
-    "+Lazy! update" "$(cat "$nvim_log")"
+    "+$_NVIM_UPDATE_PLUGINS" "$(cat "$nvim_log")"
 
   : >"$nvim_log"
   HOME="$nvim_home" XDG_STATE_HOME="$nvim_state" XDG_DATA_HOME="$nvim_data" \
@@ -195,7 +195,7 @@ OWNER
     DOT_TEST_NVIM_LOG="$nvim_log" DOT_TEST_PGREP_STATUS=1 \
     _run_nvim_merge_for_test
   _assert_eq "nvim merge: reclaims a dead updater lock" \
-    "--headless --cmd lua vim.g.disable_session_restore = true +Lazy! update +qa" \
+    "--headless --cmd lua vim.g.disable_session_restore = true +$_NVIM_UPDATE_PLUGINS +qa" \
     "$(cat "$nvim_log")"
 
   nvim_live_pid=${BASHPID:-$$}
@@ -221,7 +221,7 @@ OWNER
     DOT_TEST_NVIM_LOG="$nvim_log" DOT_TEST_PGREP_STATUS=1 \
     _run_nvim_merge_for_test
   _assert_eq "nvim merge: reclaims abandoned lock initialization" \
-    "--headless --cmd lua vim.g.disable_session_restore = true +Lazy! update +qa" \
+    "--headless --cmd lua vim.g.disable_session_restore = true +$_NVIM_UPDATE_PLUGINS +qa" \
     "$(cat "$nvim_log")"
 
   mkdir -p "$nvim_lock"
@@ -233,7 +233,7 @@ OWNER
     DOT_TEST_NVIM_LOG="$nvim_log" DOT_TEST_PGREP_STATUS=1 \
     _run_nvim_merge_for_test
   _assert_eq "nvim merge: reclaims abandoned temporary owner files" \
-    "--headless --cmd lua vim.g.disable_session_restore = true +Lazy! update +qa" \
+    "--headless --cmd lua vim.g.disable_session_restore = true +$_NVIM_UPDATE_PLUGINS +qa" \
     "$(cat "$nvim_log")"
 
   mv "$nvim_bin/pgrep" "$nvim_bin/pgrep.disabled"

@@ -197,6 +197,10 @@ _nvim_idle() {
   done
 }
 
+# The startup command that updates the plugins. A module that cannot load fails
+# the hook too, since Neovim would otherwise go on and exit with success.
+_NVIM_UPDATE_PLUGINS='lua local ok, update = pcall(require, "config.lazy-update"); if ok then update.run() else print(update) vim.cmd("cquit") end'
+
 # Rebuild outdated Tree-sitter parsers: PLUGIN_DIR SITE_DIR PREVIOUS LOCKED_AT.
 # PREVIOUS is the plugin's commit before this update, or empty. LOCKED_AT is
 # $SECONDS when the lock was taken: editors give up waiting on it after 300 s, so
@@ -257,7 +261,7 @@ merge() {
   nvim_rc=0
   NVIM_LAUNCHER_FORCE_NEW=1 NVIM_LAZY_UPDATE=1 nvim --headless \
     --cmd 'lua vim.g.disable_session_restore = true' \
-    '+Lazy! update' \
+    "+$_NVIM_UPDATE_PLUGINS" \
     '+qa' || nvim_rc=$?
   _nvim_treesitter_sync "$treesitter" "$data/nvim/site" "$previous" "$locked_at" || nvim_rc=$?
   _nvim_lazy_lock_release
