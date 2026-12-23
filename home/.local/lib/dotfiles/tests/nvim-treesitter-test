@@ -192,10 +192,12 @@ FAKE_TS_MODE=fail _sync "$old"
 _assert_eq "sync: another stale language does not prevent going back" "1|$old" "$rc|$(_head)"
 
 _fixture "$fits"
-mkdir -p "$site/.staging/parser"
+mkdir -p "$site/.staging/parser" "$site/.staging/queries/old"
 printf 'cut short' >"$site/.staging/parser/lua.so"
 printf leftover >"$site/.staging/parser/old.so"
 FAKE_TS_MODE=ok _sync
+_assert_eq "sync: publishes nothing left over from that run" no \
+  "$([[ -e $site/queries/old ]] && echo yes || echo no)"
 _assert_eq "sync: starts over after a run that was killed" "0|r2|no" \
   "$rc|$(_revision)|$([[ -e $site/.staging ]] && echo yes || echo no)"
 
@@ -204,30 +206,40 @@ rm -r "$site/parser-info"
 FAKE_TS_MODE=ok _sync
 _assert_eq "sync: rebuilds when no revisions were ever recorded" "0|r2" "$rc|$(_revision)"
 
-# Lua cannot be rebuilt for NEW, so the plugin goes back. C was already stale at
-# OLD, which wants the parser this run built.
-_fixture "$newer"
-c_entry='c = { install_info = { revision = "c1" }, tier = 1 }'
-_git checkout -q "$old"
-printf 'return { lua = { install_info = { revision = "r1" }, tier = 1 }, %s }\n' "$c_entry" \
-  >"$plugin/lua/nvim-treesitter/parsers.lua"
-mkdir -p "$plugin/runtime/queries/c"
-printf '(identifier) @variable\n' >"$plugin/runtime/queries/c/highlights.scm"
-_git add -A
-_git commit -qm "old with c"
-old=$(_head)
-printf 'return { lua = { install_info = { revision = "r2" }, tier = 1 }, %s }\n' "$c_entry" \
-  >"$plugin/lua/nvim-treesitter/parsers.lua"
-printf '%s\n' "$newer" >"$plugin/runtime/queries/lua/highlights.scm"
-_git commit -qam "new with c"
-printf 'not a parser' >"$site/parser/c.so"
-printf c0 >"$site/parser-info/c.revision"
-ln -s "$plugin/runtime/queries/c" "$site/queries/c"
+# Lua cannot be rebuilt for NEW, so the plugin goes back. C is rebuilt as c1,
+# which NEW wants; OLD wants C revision $1.
+_fixture_with_c() {
+  local entry='return { lua = { install_info = { revision = "%s" }, tier = 1 },
+    c = { install_info = { revision = "%s" }, tier = 1 } }\n'
+  _fixture "$newer"
+  _git checkout -q "$old"
+  # shellcheck disable=SC2059 # The format is the constant above.
+  printf "$entry" r1 "$1" >"$plugin/lua/nvim-treesitter/parsers.lua"
+  mkdir -p "$plugin/runtime/queries/c"
+  printf '(identifier) @variable\n' >"$plugin/runtime/queries/c/highlights.scm"
+  _git add -A
+  _git commit -qm "old with c"
+  old=$(_head)
+  # shellcheck disable=SC2059 # As above.
+  printf "$entry" r2 c1 >"$plugin/lua/nvim-treesitter/parsers.lua"
+  printf '%s\n' "$newer" >"$plugin/runtime/queries/lua/highlights.scm"
+  _git commit -qam "new with c"
+  printf 'not a parser' >"$site/parser/c.so"
+  printf c0 >"$site/parser-info/c.revision"
+  ln -s "$plugin/runtime/queries/c" "$site/queries/c"
+}
+
+_fixture_with_c c1
 FAKE_TS_MODE=only-c _sync "$old"
 _assert_eq "sync: going back keeps a rebuilt parser the old commit wants" "1|$old|r1|c1" \
   "$rc|$(_head)|$(_revision)|$(cat "$site/parser-info/c.revision")"
 _assert_eq "sync: that parser is the rebuilt one" \
   "$(git hash-object "${FAKE_TS_PARSER%/*}/c.so")" "$(git hash-object "$site/parser/c.so")"
+
+_fixture_with_c c0
+FAKE_TS_MODE=only-c _sync "$old"
+_assert_eq "sync: going back drops a rebuilt parser only the new commit wants" "1|$old|r1|c0" \
+  "$rc|$(_head)|$(_revision)|$(cat "$site/parser-info/c.revision")"
 
 _fixture '; inherits: base
 (identifier) @variable'

@@ -4,6 +4,7 @@ nvim_test_merges() {
   local owner_root source_home
   local nvim_home nvim_bin nvim_log nvim_state nvim_data nvim_lock
   local nvim_pgrep_state nvim_strict_status nvim_strict_pid
+  local nvim_parent_pid nvim_defunct_pid nvim_defunct_state
   local nvim_live_pid nvim_live_start public_api_log api_home
   # Most cases exercise the portable update path even when the suite itself is
   # running on Termux; the dedicated Android case sets PREFIX explicitly.
@@ -46,6 +47,12 @@ NVIM
   {
     printf '#!%s\n' "${BASH:-$(command -v bash)}"
     cat <<'PGREP'
+# Another user's editor matches only a search that is not limited to this user.
+if [ -n "${DOT_TEST_PGREP_OTHER_USER:-}" ]; then
+  case " $* " in *" -u $(id -u) "*) exit 1 ;; esac
+fi
+# A match is this suite's live shell unless a case names other processes.
+printf '%s\n' ${DOT_TEST_PGREP_PIDS:-$DOT_TEST_LIVE_PID}
 if [ -n "${DOT_TEST_PGREP_SEQUENCE:-}" ]; then
   step=0
   [ ! -r "$DOT_TEST_PGREP_STATE" ] || step=$(cat "$DOT_TEST_PGREP_STATE")
@@ -62,6 +69,7 @@ exit "${DOT_TEST_PGREP_STATUS:-1}"
 PGREP
   } >"$nvim_bin/pgrep"
   chmod +x "$nvim_bin/nvim" "$nvim_bin/pgrep"
+  export DOT_TEST_LIVE_PID=$$
 
   # shellcheck disable=SC2329 # Called below with isolated environment values.
   _run_nvim_merge_for_test() { merge; }
@@ -104,6 +112,47 @@ PGREP
     _run_nvim_merge_for_test
   _assert_eq "nvim merge: does not update plugins beneath a running editor" \
     "" "$(cat "$nvim_log")"
+
+  : >"$nvim_log"
+  HOME="$nvim_home" XDG_STATE_HOME="$nvim_state" XDG_DATA_HOME="$nvim_data" \
+    PATH="$nvim_bin:$PATH" DOT_TEST_NVIM_LOCK="$nvim_lock" \
+    DOT_TEST_NVIM_LOG="$nvim_log" DOT_TEST_PGREP_STATUS=0 \
+    DOT_TEST_PGREP_OTHER_USER=1 _run_nvim_merge_for_test
+  _assert_contains "nvim merge: another user's editor does not delay updates" \
+    "+Lazy! update" "$(cat "$nvim_log")"
+
+  # A parent that replaced itself with sleep never collects its exited child. The
+  # child outlives that replacement, or Bash would still collect it.
+  bash -c 'sleep 1 & printf "%s\n" "$!" >"$1"; exec sleep 60' _ \
+    "$nvim_home/defunct-pid" &
+  nvim_parent_pid=$!
+  nvim_defunct_state=
+  for _ in {1..100}; do
+    nvim_defunct_pid=$(cat "$nvim_home/defunct-pid" 2>/dev/null)
+    [[ -z $nvim_defunct_pid ]] ||
+      nvim_defunct_state=$(ps -o stat= -p "$nvim_defunct_pid" 2>/dev/null)
+    [[ $nvim_defunct_state != *Z* ]] || break
+    sleep 0.1
+  done
+  _assert_contains "nvim merge: the fixture process is defunct" Z "$nvim_defunct_state"
+
+  : >"$nvim_log"
+  HOME="$nvim_home" XDG_STATE_HOME="$nvim_state" XDG_DATA_HOME="$nvim_data" \
+    PATH="$nvim_bin:$PATH" DOT_TEST_NVIM_LOCK="$nvim_lock" \
+    DOT_TEST_NVIM_LOG="$nvim_log" DOT_TEST_PGREP_STATUS=0 \
+    DOT_TEST_PGREP_PIDS=$nvim_defunct_pid _run_nvim_merge_for_test
+  _assert_contains "nvim merge: a defunct editor does not delay updates" \
+    "+Lazy! update" "$(cat "$nvim_log")"
+
+  : >"$nvim_log"
+  HOME="$nvim_home" XDG_STATE_HOME="$nvim_state" XDG_DATA_HOME="$nvim_data" \
+    PATH="$nvim_bin:$PATH" DOT_TEST_NVIM_LOCK="$nvim_lock" \
+    DOT_TEST_NVIM_LOG="$nvim_log" DOT_TEST_PGREP_STATUS=0 \
+    DOT_TEST_PGREP_PIDS="$nvim_defunct_pid $$" _run_nvim_merge_for_test
+  _assert_eq "nvim merge: a live editor beside a defunct one still defers" \
+    "" "$(cat "$nvim_log")"
+  kill "$nvim_parent_pid" 2>/dev/null
+  wait "$nvim_parent_pid" 2>/dev/null
 
   rm -f "$nvim_pgrep_state"
   : >"$nvim_log"
