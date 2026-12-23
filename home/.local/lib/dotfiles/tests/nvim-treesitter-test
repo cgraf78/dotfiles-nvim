@@ -69,7 +69,12 @@ function M.install(langs, opts)
   return {
     wait = function(_, timeout)
       local mode = vim.env.FAKE_TS_MODE
-      if mode == "hang" then
+      -- As `tree-sitter build` does, stop at a lock an interrupted build left.
+      local lock = vim.fs.dirname(vim.fn.stdpath("cache")) .. "/tree-sitter/lock/lua.lock"
+      if vim.uv.fs_stat(lock) then
+        io.stderr:write("lock file appears stale\n")
+        return false
+      elseif mode == "hang" then
         vim.wait(timeout, function() return false end)
         error("timeout")
       elseif mode == "fail" then
@@ -127,6 +132,14 @@ _assert_eq "sync: keeps query links as links" "$plugin/runtime/queries/lua" \
   "$(readlink "$site/queries/lua")"
 _assert_eq "sync: removes its staging directory" no \
   "$([[ -e $site/.staging ]] && echo yes || echo no)"
+
+_fixture "$fits"
+mkdir -p "$XDG_CACHE_HOME/tree-sitter/lock"
+: >"$XDG_CACHE_HOME/tree-sitter/lock/lua.lock"
+FAKE_TS_MODE=ok _sync
+_assert_eq "sync: a lock left by an interrupted build does not block the rebuild" \
+  "0|r2|rebuilt parsers: lua" "$rc|$(_revision)|$output"
+rm -r "$XDG_CACHE_HOME/tree-sitter"
 
 FAKE_TS_MODE=fail _sync
 _assert_eq "sync: is silent when every parser is current" "0|" "$rc|$output"

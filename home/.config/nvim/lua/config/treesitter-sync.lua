@@ -160,6 +160,11 @@ for _, part in ipairs(parts) do
   end
 end
 
+-- An interrupted `tree-sitter build` leaves a lock in its cache, and some versions
+-- then refuse to build that language until someone removes it. A cache of its own
+-- keeps old locks out of the way, and goes away with staging.
+vim.env.XDG_CACHE_HOME = staging .. "/cache"
+
 -- Where LazyVim's mason.nvim puts tree-sitter on hosts without a packaged one.
 vim.env.PATH = vim.env.PATH .. ":" .. vim.fs.dirname(site) .. "/mason/bin"
 
