@@ -262,6 +262,7 @@ LUA
 _dr_check_nvim_startup() {
   local probe_dir kind value stderr_text
   local updating=0 stale_lock='' too_old=0 absent=0 lazy_ready=0 missing=0 first_missing='' errors=0 first_error=''
+  local languages='' broken=0 broken_names='' first_broken='' trimmed=''
 
   # Unlike the syntax check, this runs user code, so it needs a deadline.
   if [[ -z $_DR_NVIM_TIMEOUT_BIN ]]; then
@@ -412,6 +413,21 @@ local function finish()
     for _, name in ipairs(names) do
       table.insert(records, "missing\t" .. name)
     end
+    -- Load every query of every installed parser. Neovim loads them on first
+    -- use, so a mismatch otherwise shows only once that language is opened.
+    local has_check, treesitter = pcall(require, "config.treesitter")
+    if has_check and type(treesitter) == "table" and treesitter.broken then
+      local broken, languages = treesitter.broken()
+      table.insert(records, "languages\t" .. languages)
+      for _, item in ipairs(broken) do
+        table.insert(records, "query\t" .. item.name .. "\t" .. summarize(item.err))
+      end
+      local trimmed = vim.tbl_keys(treesitter.trimmed or {})
+      table.sort(trimmed)
+      if #trimmed > 0 then
+        table.insert(records, "trimmed\t" .. table.concat(trimmed, ", "))
+      end
+    end
   end
   vim.fn.writefile(records, result)
   vim.cmd("qall!")
@@ -491,6 +507,13 @@ LUA
         errors=$((errors + 1))
         [[ -n $first_error ]] || first_error=$value
         ;;
+      languages) languages=$value ;;
+      query)
+        broken=$((broken + 1))
+        broken_names+="${broken_names:+, }${value%%$'\t'*}"
+        [[ -n $first_broken ]] || first_broken=${value#*$'\t'}
+        ;;
+      trimmed) trimmed=$value ;;
     esac
   done <"$probe_dir/result"
   rm -rf "$probe_dir" 2>/dev/null || true
@@ -520,6 +543,14 @@ LUA
     _dr_skip "nvim startup probe" "lazy.nvim is not installed; start nvim once to install plugins"
   else
     _dr_ok "nvim config loads without errors"
+  fi
+
+  if ((broken > 0)); then
+    _dr_fail "nvim treesitter queries do not fit their parsers" \
+      "$(_dr_nvim_one_line "$broken_names; run dot update with nvim closed; $first_broken")"
+  elif [[ -n $languages ]]; then
+    _dr_ok "nvim treesitter queries load" \
+      "$languages languages${trimmed:+; plugin patterns the parser rejects are skipped in $(_dr_nvim_one_line "$trimmed")}"
   fi
 }
 

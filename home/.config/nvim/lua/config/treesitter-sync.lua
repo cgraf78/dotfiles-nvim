@@ -1,0 +1,204 @@
+-- Rebuild outdated Tree-sitter parsers, or undo the update that outdated them.
+--
+--   nvim --clean --headless -l treesitter-sync.lua PLUGIN_DIR SITE_DIR [PREVIOUS]
+--
+-- SITE_DIR/queries links into nvim-treesitter's checkout, so updating the
+-- plugin changes the queries at once while the compiled parsers stay old. This
+-- rebuilds the outdated ones in a staging directory and loads every query
+-- against them before publishing, so a failed or killed run leaves the installed
+-- parsers alone. If a rebuild fails and the new queries need it, the plugin goes
+-- back to commit PREVIOUS, provided its queries fit the installed parsers.
+--
+-- It needs a process of its own: a parser that is already loaded cannot be
+-- replaced, so only a fresh Neovim can test the new ones.
+--
+-- Exits 0 when parsers and queries match, 1 when they do not or the plugin was
+-- moved back. Prints nothing when there was nothing to do.
+local plugin, site, previous = arg[1], arg[2], arg[3]
+
+-- Editor startup waits up to 5 minutes for the scheduled update's lock, and
+-- `dot doctor` calls an older lock stale, so finish well inside that.
+local timeout_ms = (tonumber(vim.env.NVIM_TREESITTER_SYNC_TIMEOUT) or 180) * 1000
+
+local uv = vim.uv
+local parts = { "parser", "parser-info", "queries" }
+local staging = site .. "/.staging"
+
+local function finish(code, message)
+  vim.fn.delete(staging, "rf")
+  if message then
+    io.write(message, "\n")
+  end
+  os.exit(code)
+end
+
+--- @param cmd string[]
+--- @return boolean ok
+--- @return string out stdout, or what went wrong
+local function run(cmd)
+  local ok, out = pcall(function()
+    return vim.system(cmd, { text = true }):wait()
+  end)
+  if not ok then
+    return false, tostring(out)
+  end
+  if out.code ~= 0 then
+    return false, vim.trim(out.stderr or "")
+  end
+  return true, out.stdout or ""
+end
+
+local function read(path)
+  local file = io.open(path, "rb")
+  if not file then
+    return nil
+  end
+  local text = file:read("*a")
+  file:close()
+  return text
+end
+
+--- The parser revision a plugin version wants; nil if it does not manage one.
+--- @param parsers table contents of nvim-treesitter's parsers.lua
+--- @param lang string
+--- @return string?
+local function wanted(parsers, lang)
+  local parser = parsers[lang] or {}
+  -- nvim-treesitter never updates tier 4, its unsupported languages.
+  return parser.tier ~= 4 and parser.install_info and parser.install_info.revision or nil
+end
+
+--- @param dir string
+--- @param lang string
+--- @return string?
+local function installed(dir, lang)
+  return read(dir .. "/parser-info/" .. lang .. ".revision")
+end
+
+--- Installed languages whose parser is not the revision the plugin wants.
+--- @param dir string
+--- @return string[]
+local function stale(dir)
+  local parsers = require("nvim-treesitter.parsers")
+  local langs = {}
+  for name in vim.fs.dir(dir .. "/parser") do
+    local lang = name:match("^(.*)%.so$")
+    local revision = lang and wanted(parsers, lang)
+    if revision and revision ~= installed(dir, lang) then
+      langs[#langs + 1] = lang
+    end
+  end
+  table.sort(langs)
+  return langs
+end
+
+--- Whether the installed parsers of these languages are the ones that plugin
+--- commit wanted. Going back to any other commit would not repair them.
+--- @param commit string?
+--- @param langs string[]
+--- @return boolean
+local function fits_commit(commit, langs)
+  if not commit then
+    return false
+  end
+  local ok, out = run({ "git", "-C", plugin, "show", commit .. ":lua/nvim-treesitter/parsers.lua" })
+  local chunk = ok and loadstring(out)
+  local loaded, parsers = pcall(chunk or error)
+  if not loaded or type(parsers) ~= "table" then
+    return false
+  end
+  for _, lang in ipairs(langs) do
+    if wanted(parsers, lang) ~= installed(site, lang) then
+      return false
+    end
+  end
+  return true
+end
+
+vim.opt.runtimepath:prepend(plugin)
+local outdated = stale(site)
+if #outdated == 0 then
+  finish(0)
+end
+
+vim.fn.delete(staging, "rf")
+vim.fn.mkdir(staging, "p")
+for _, part in ipairs(parts) do
+  -- -P keeps the query links as links.
+  local ok, err = run({ "cp", "-RP", site .. "/" .. part, staging .. "/" .. part })
+  if not ok then
+    finish(1, "could not stage parsers: " .. err)
+  end
+end
+
+-- Where LazyVim's mason.nvim puts tree-sitter on hosts without a packaged one.
+vim.env.PATH = vim.env.PATH .. ":" .. vim.fs.dirname(site) .. "/mason/bin"
+
+local treesitter = require("nvim-treesitter")
+treesitter.setup({ install_dir = staging })
+local ran, err = pcall(function()
+  -- Not update(): it stops at the first missing .revision file.
+  treesitter.install(outdated, { force = true, summary = true }):wait(timeout_ms)
+end)
+local failed = stale(staging)
+
+local here = vim.fs.dirname(debug.getinfo(1, "S").source:sub(2))
+local broken = dofile(here .. "/treesitter.lua").broken()
+-- Of the languages that failed, those whose old parser the new queries rule out.
+local names, needed = {}, {}
+for _, item in ipairs(broken) do
+  local lang = item.name:match("^[^/]+")
+  names[#names + 1] = item.name
+  if vim.list_contains(failed, lang) then
+    needed[#needed + 1] = lang
+  end
+end
+
+local reason = #failed == 0 and ""
+  or ("could not rebuild %s%s"):format(
+    table.concat(failed, ", "),
+    ran and "" or " (" .. tostring(err):gsub("\n.*", "") .. ")"
+  )
+
+if #needed > 0 and fits_commit(previous, needed) then
+  local ok, git_err = run({ "git", "-C", plugin, "checkout", "--quiet", previous })
+  finish(
+    1,
+    ok and ("%s; kept nvim-treesitter at %s"):format(reason, previous:sub(1, 8))
+      or ("%s; could not restore nvim-treesitter %s: %s"):format(
+        reason,
+        previous:sub(1, 8),
+        git_err
+      )
+  )
+end
+
+-- Renaming over a parser leaves it intact for a process that has it loaded. The
+-- revision goes last, so a run killed in between leaves the language outdated
+-- and the next run rebuilds it.
+for name in vim.fs.dir(staging .. "/parser") do
+  local lang = name:match("^(.*)%.so$")
+  if lang and installed(staging, lang) ~= installed(site, lang) then
+    local queries = "/queries/" .. lang
+    if uv.fs_lstat(staging .. queries) then
+      vim.fn.delete(site .. queries, "rf")
+      assert(uv.fs_rename(staging .. queries, site .. queries))
+    end
+    for _, file in ipairs({ "/parser/" .. name, "/parser-info/" .. lang .. ".revision" }) do
+      assert(uv.fs_rename(staging .. file, site .. file))
+    end
+  end
+end
+
+if #broken > 0 then
+  finish(
+    1,
+    ("%squeries still broken: %s"):format(
+      reason ~= "" and reason .. "; " or "",
+      table.concat(names, ", ")
+    )
+  )
+elseif reason ~= "" then
+  finish(0, reason .. "; the old parser still works and the next update retries")
+end
+finish(0, "rebuilt parsers: " .. table.concat(outdated, ", "))

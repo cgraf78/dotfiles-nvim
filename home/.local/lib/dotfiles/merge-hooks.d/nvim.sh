@@ -5,6 +5,11 @@
 # path. It holds a lock beside Lazy's shared data tree while updating, so a
 # Neovim that starts in the interval after process inspection waits before it
 # can load the changing runtime files.
+#
+# Updating nvim-treesitter changes its queries at once but not the compiled
+# parsers they must match, so every run also rebuilds outdated parsers and waits
+# for them. That covers parsers an earlier failed run left behind. When a rebuild
+# fails and the new queries need it, the plugin goes back to its old commit.
 
 _nvim_lazy_process_start() {
   LC_ALL=C TZ=UTC0 ps -o lstart= -p "$1" 2>/dev/null
@@ -170,6 +175,29 @@ _nvim_lazy_lock_acquire() {
   return 1
 }
 
+# Rebuild outdated Tree-sitter parsers: PLUGIN_DIR SITE_DIR PREVIOUS LOCKED_AT.
+# PREVIOUS is the plugin's commit before this update, or empty. LOCKED_AT is
+# $SECONDS when the lock was taken: editors give up waiting on it after 300 s, so
+# a slow plugin update leaves less time for rebuilding.
+_nvim_treesitter_sync() {
+  local plugin="$1" site="$2" previous="$3" budget=$((270 - (SECONDS - $4)))
+  local script message rc=0
+  script="$HOME/.config/nvim/lua/config/treesitter-sync.lua"
+
+  [[ -r "$script" && -d "$plugin" && -d "$site" ]] || return 0
+  ((budget <= 180)) || budget=180
+  ((budget >= 30)) || budget=30
+  message=$(NVIM_LAUNCHER_FORCE_NEW=1 \
+    NVIM_TREESITTER_SYNC_TIMEOUT="${NVIM_TREESITTER_SYNC_TIMEOUT:-$budget}" nvim --clean --headless -l "$script" \
+    "$plugin" "$site" ${previous:+"$previous"}) || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    dot_hook_warn "  Tree-sitter: ${message:-parser rebuild exited with status $rc}"
+  elif [[ -n "$message" ]]; then
+    dot_hook_log "  Tree-sitter: $message"
+  fi
+  return "$rc"
+}
+
 merge() {
   # The public literal probe is the only presence check this hook needs, so
   # it loads nothing from the base client's compat.sh.
@@ -178,6 +206,7 @@ merge() {
   # unattended desktop/server update during Android bootstrap is not portable.
   dot_hook_platform_match android && return 0
   local config="$HOME/.config/nvim/init.lua" data lazy lock probe_rc nvim_rc
+  local treesitter previous locked_at
 
   [[ -r "$config" ]] || return 0
   command -v pgrep >/dev/null 2>&1 || return 0
@@ -192,6 +221,7 @@ merge() {
   [[ -d "$lazy" ]] || return 0
   lock="$lazy.update.lock"
   _nvim_lazy_lock_acquire "$lock" || return 0
+  locked_at=$SECONDS
 
   # Recheck after acquiring the lock. A Neovim that starts in the interval
   # above blocks in config.lazy-update-lock, and this probe then defers.
@@ -204,11 +234,14 @@ merge() {
   fi
 
   dot_hook_log "  Neovim"
+  treesitter="$data/nvim/lazy/nvim-treesitter"
+  previous=$(git -C "$treesitter" rev-parse HEAD 2>/dev/null) || previous=""
+  nvim_rc=0
   NVIM_LAUNCHER_FORCE_NEW=1 NVIM_LAZY_UPDATE=1 nvim --headless \
     --cmd 'lua vim.g.disable_session_restore = true' \
     '+Lazy! update' \
-    '+qa'
-  nvim_rc=$?
+    '+qa' || nvim_rc=$?
+  _nvim_treesitter_sync "$treesitter" "$data/nvim/site" "$previous" "$locked_at" || nvim_rc=$?
   _nvim_lazy_lock_release
   trap - EXIT HUP INT QUIT TERM
   return "$nvim_rc"

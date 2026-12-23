@@ -8,6 +8,12 @@ for example, `termnav.lua`, `remote-open.lua`, `nvim-workspace.lua`, and
 `clipboard.lua`: whether an overlay declared the host remote (used by
 `remote-open.lua`), and whether the terminal is VS Code's (used by both).
 
+`treesitter.lua` keeps Tree-sitter queries usable with the installed parsers.
+It skips single patterns in plugin queries that a parser rejects, checks every
+query for `dot doctor`, and replaces LazyVim's nvim-treesitter build step with
+one that waits. `treesitter-sync.lua` is the script behind that step and the
+scheduled update; it runs in a bare Neovim, not as a module.
+
 LazyVim loads `options.lua`, `autocmds.lua`, and `keymaps.lua` by convention.
 Keep this lower-profile directory independent of LSP, Mason, debugger,
 formatter, and linter policy. `dotfiles-dev` contributes those modules when the

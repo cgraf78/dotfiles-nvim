@@ -22,3 +22,5 @@ across specs for one plugin, but `init`, `config`, and `build` are last wins.
 A higher overlay extends a plugin through an `opts` function and never sets
 one of those hooks for a plugin that this overlay or LazyVim already sets, or
 it silently replaces that hook. `nvim-test` fails when two specs set one.
+The one exception is nvim-treesitter's `build`, which this overlay replaces on
+purpose because LazyVim's does not wait for the parser rebuild.
