@@ -284,10 +284,9 @@ _dr_check_nvim_startup() {
   #   so that state is reported instead of waited out.
   # Lazy fires VeryLazy from UIEnter, which a headless instance never sees, and
   # the probe deliberately leaves it unfired: those handlers install missing
-  # treesitter parsers over the network and consume LazyVim news by rewriting
-  # lazyvim.json. LazyVim loads config/keymaps.lua, and config/autocmds.lua
-  # when started without files, from VeryLazy, so those two are covered by
-  # the syntax check only.
+  # treesitter parsers over the network. LazyVim loads config/keymaps.lua, and
+  # config/autocmds.lua when started without files, from VeryLazy, so those two
+  # are covered by the syntax check only.
   if ! cat 2>/dev/null >"$probe_dir/probe.lua" <<'LUA'
 local result = assert(vim.env.DOT_NVIM_PROBE_RESULT)
 local home = vim.env.HOME or ""
