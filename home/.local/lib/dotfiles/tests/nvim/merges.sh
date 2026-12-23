@@ -109,8 +109,9 @@ PGREP
   _assert_eq "nvim merge: does not update plugins beneath a running editor" \
     "" "$(cat "$nvim_log")"
 
-  # A parent that replaced itself with sleep never collects its exited child.
-  bash -c 'sh -c "exit 0" & printf "%s\n" "$!" >"$1"; exec sleep 60' _ \
+  # A parent that replaced itself with sleep never collects its exited child. The
+  # child outlives that replacement, or Bash would still collect it.
+  bash -c 'sleep 1 & printf "%s\n" "$!" >"$1"; exec sleep 60' _ \
     "$nvim_home/defunct-pid" &
   nvim_parent_pid=$!
   nvim_defunct_state=
