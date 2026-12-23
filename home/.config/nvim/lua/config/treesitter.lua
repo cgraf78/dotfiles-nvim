@@ -176,10 +176,11 @@ function M.build(plugin)
   end
   local updated = plugin._ and plugin._.updated or {}
   -- Termux starts programs through Android's linker, which is then what
-  -- progpath names, so anything but nvim falls back to PATH.
+  -- progpath names. The binary then comes from this Neovim's own prefix, since
+  -- `nvim` on PATH is a launcher with dependencies of its own.
   local nvim = vim.v.progpath
   if not vim.fs.basename(nvim):match("^nvim") then
-    nvim = "nvim"
+    nvim = vim.fn.fnamemodify(vim.env.VIMRUNTIME, ":h:h:h") .. "/bin/nvim"
   end
   local result
   vim.system({
@@ -191,7 +192,7 @@ function M.build(plugin)
     plugin.dir,
     vim.fn.stdpath("data") .. "/site",
     updated.from,
-  }, { text = true, env = { NVIM_LAUNCHER_FORCE_NEW = "1" } }, function(out)
+  }, { text = true }, function(out)
     result = out
   end)
   while not result do

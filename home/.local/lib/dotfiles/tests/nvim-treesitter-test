@@ -337,9 +337,13 @@ _assert_eq "build: a failed rebuild restores the plugin" "$old" "$(_head)"
 
 # As on Termux, where the running executable is Android's linker.
 _fixture "$fits"
-mkdir -p "$root/linker/bin"
-ln -s "$NVIM_TEST_BIN" "$root/linker/bin/nvim"
-BUILD_PROGPATH=/system/bin/linker64 PATH=$root/linker/bin:$PATH FAKE_TS_MODE=ok _build
+prefix=$(_tmpdir)
+mkdir -p "$prefix/bin" "$prefix/share/nvim"
+ln -s "$NVIM_TEST_BIN" "$prefix/bin/nvim"
+ln -s "$("$NVIM_TEST_BIN" --clean --headless -c 'lua io.stdout:write(vim.env.VIMRUNTIME)' \
+  -c 'qa!' 2>/dev/null)" "$prefix/share/nvim/runtime"
+BUILD_PROGPATH=/system/bin/linker64 VIMRUNTIME=$prefix/share/nvim/runtime \
+  FAKE_TS_MODE=ok _build
 _assert_eq "build: finds nvim when progpath names another program" r2 "$(_revision)"
 
 _fixture "$fits"
