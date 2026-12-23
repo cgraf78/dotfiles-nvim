@@ -473,6 +473,26 @@ _test_managed_nvim_bin() {
   fi
 }
 
+# Print a directory to put on PATH so that `git` runs the given executable.
+_test_git_bin_dir() {
+  local git=$1 dir
+
+  # macOS's /usr/bin/git is a shim that looks up the active developer tools on
+  # every call, which takes longer than most Git commands of a fixture. Use the
+  # binary behind it. That binary cannot find its subcommands through a link,
+  # so its own directory goes on PATH, and callers must not link to it either.
+  if [[ ${OSTYPE:-} == darwin* && $git == /usr/bin/git ]]; then
+    dir=$(env -u GIT_EXEC_PATH "$git" --exec-path 2>/dev/null) || dir=
+    if [[ $dir == /* && -x $dir/git ]]; then
+      printf '%s\n' "$dir"
+      return 0
+    fi
+  fi
+  dir=$(_mock_bin) || return 1
+  ln -s "$git" "$dir/git" || return 1
+  printf '%s\n' "$dir"
+}
+
 # Suites that exercise higher-level editor or dependency policy should not
 # accidentally use a site-specific Git wrapper. By default the selected Git is
 # first on PATH. The after-dotfiles mode keeps the tracked launcher first while
@@ -498,8 +518,7 @@ _test_prefer_system_git() {
   for candidate in "${candidates[@]}"; do
     [[ -x "$candidate" && ! -d "$candidate" ]] || continue
     [[ "$candidate" != "$source_bin/git" ]] || continue
-    git_bin=$(_mock_bin)
-    ln -s "$candidate" "$git_bin/git" || return 1
+    git_bin=$(_test_git_bin_dir "$candidate") || return 1
     if [[ "$mode" = after-dotfiles ]]; then
       case "$PATH" in
         "$source_bin") PATH="$source_bin:$git_bin" ;;
