@@ -14,6 +14,9 @@ query for `dot doctor`, and replaces LazyVim's nvim-treesitter build step with
 one that waits. `treesitter-sync.lua` is the script behind that step and the
 scheduled update; it runs in a bare Neovim, not as a module.
 
+`lazy-update.lua` updates the plugins for the scheduled update and makes Neovim
+exit with an error when one could not be updated.
+
 LazyVim loads `options.lua`, `autocmds.lua`, and `keymaps.lua` by convention.
 Keep this lower-profile directory independent of LSP, Mason, debugger,
 formatter, and linter policy. `dotfiles-dev` contributes those modules when the

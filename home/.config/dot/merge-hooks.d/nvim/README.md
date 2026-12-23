@@ -15,6 +15,13 @@ owner record and confirming the recorded process identity has exited; otherwise
 the next run retries after the editor exits or another updater releases the
 lock.
 
+Headless `Lazy! update` exits with success whatever happened. The hook therefore
+runs it through `~/.config/nvim/lua/config/lazy-update.lua`, which names the
+plugins that are missing or whose update failed and quits with an error, also
+when the update itself breaks off. The hook then fails, so `dot update` reports
+it, but the parser rebuild below still runs. lazy.nvim does not retry a failed
+build, and does not notice one that fails without output.
+
 Updating nvim-treesitter changes its queries at once, but the compiled parsers
 only after a rebuild, and a query that names a node type its parser lacks fails
 entirely. So after every Lazy update, changed or not, the hook runs
