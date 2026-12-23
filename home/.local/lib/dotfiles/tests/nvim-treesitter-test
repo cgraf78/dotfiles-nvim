@@ -1,0 +1,425 @@
+#!/usr/bin/env bash
+# Tests that Tree-sitter parsers and queries stay in step: the sync script, the
+# update hook around it, lazy.nvim's build step, and the filter for plugin
+# queries the installed parser rejects.
+#
+# Nothing here uses the network or a compiler. A small Git repository stands in
+# for nvim-treesitter, and Neovim's bundled Lua parser for a compiled one: a
+# rebuild copies it into place, and a query naming an unknown node type plays
+# the part of a query written for a newer parser.
+set -u
+# shellcheck source=nvim/helpers.sh
+. "${BASH_SOURCE[0]%/*}/nvim/helpers.sh"
+# shellcheck source=nvim/load-merge-api.sh
+. "${BASH_SOURCE[0]%/*}/nvim/load-merge-api.sh"
+
+_test_managed_nvim_bin || exit 1
+NVIM_TEST_BIN=$REPLY
+_require_nvim_version "nvim-treesitter-test" "$NVIM_TEST_BIN"
+
+root=$(_tmpdir)
+config=$(_nvim_repo_root)/home/.config/nvim
+script=$config/lua/config/treesitter-sync.lua
+export XDG_STATE_HOME=$root/state XDG_CACHE_HOME=$root/cache
+export NVIM_LOG_FILE=$root/nvim.log
+unset NVIM_LAZY_UPDATE NVIM_TREESITTER_SYNC_TIMEOUT
+
+FAKE_TS_PARSER=$("$NVIM_TEST_BIN" --clean --headless \
+  -c 'lua io.stdout:write(vim.api.nvim_get_runtime_file("parser/lua.so", false)[1] or "")' \
+  -c 'qa!' 2>/dev/null)
+export FAKE_TS_PARSER
+if [[ ! -f $FAKE_TS_PARSER ]]; then
+  echo "SKIP: nvim-treesitter-test (this Neovim bundles no Lua parser)"
+  exit 0
+fi
+
+_git() {
+  git -C "$plugin" -c user.name=test -c user.email=test@example.invalid \
+    -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@"
+}
+
+# Commit one version of the stand-in plugin: REVISION QUERY.
+_commit_plugin() {
+  printf 'return { lua = { install_info = { revision = "%s" }, tier = 1 } }\n' "$1" \
+    >"$plugin/lua/nvim-treesitter/parsers.lua"
+  printf '%s\n' "$2" >"$plugin/runtime/queries/lua/highlights.scm"
+  _git add -A && _git commit -qm "$1" && REPLY=$(_git rev-parse HEAD)
+}
+
+# A data directory whose parser and queries match at commit OLD (parser r1),
+# with a later commit NEW (parser r2). NEW's query is $1.
+_fixture() {
+  data=$(_tmpdir)
+  plugin=$data/nvim/lazy/nvim-treesitter
+  site=$data/nvim/site
+  mkdir -p "$plugin/lua/nvim-treesitter" "$plugin/runtime/queries/lua" \
+    "$site/parser" "$site/parser-info" "$site/queries" "$data/nvim/lazy/lazy.nvim"
+  git init -q "$plugin"
+  # install() behaves like upstream's: it returns a task, and the rebuild
+  # happens only for a caller that waits on it.
+  cat >"$plugin/lua/nvim-treesitter/init.lua" <<'LUA'
+local M = {}
+local dir
+function M.setup(opts)
+  dir = opts.install_dir
+  vim.o.rtp = dir .. "," .. vim.o.rtp
+end
+function M.install(langs, opts)
+  assert(opts.force and vim.list_contains(langs, "lua"))
+  return {
+    wait = function(_, timeout)
+      local mode = vim.env.FAKE_TS_MODE
+      if mode == "hang" then
+        vim.wait(timeout, function() return false end)
+        error("timeout")
+      elseif mode == "fail" then
+        io.stderr:write("download failed\n")
+        return false
+      elseif mode == "only-c" then
+        local source = vim.fs.dirname(vim.env.FAKE_TS_PARSER) .. "/c.so"
+        assert(vim.uv.fs_copyfile(source, dir .. "/parser/c.so"))
+        vim.fn.writefile({ "c1" }, dir .. "/parser-info/c.revision", "b")
+        return false
+      elseif mode == "requires" then
+        local root = vim.fs.dirname(vim.fs.dirname(vim.fs.dirname(debug.getinfo(1, "S").source:sub(2))))
+        assert(vim.uv.fs_symlink(root .. "/runtime/queries/base", dir .. "/queries/base"))
+      end
+      vim.fn.delete(dir .. "/parser/lua.so")
+      assert(vim.uv.fs_copyfile(vim.env.FAKE_TS_PARSER, dir .. "/parser/lua.so"))
+      vim.fn.writefile({ require("nvim-treesitter.parsers").lua.install_info.revision },
+        dir .. "/parser-info/lua.revision", "b")
+      return true
+    end,
+  }
+end
+return M
+LUA
+  _commit_plugin r1 '(identifier) @variable'
+  old=$REPLY
+  _commit_plugin r2 "$1"
+  new=$REPLY
+  cp "$FAKE_TS_PARSER" "$site/parser/lua.so"
+  printf r1 >"$site/parser-info/lua.revision"
+  ln -s "$plugin/runtime/queries/lua" "$site/queries/lua"
+}
+
+_sync() {
+  rc=0
+  output=$(XDG_DATA_HOME=$data "$NVIM_TEST_BIN" --clean --headless -l "$script" \
+    "$plugin" "$site" "$@" 2>"$root/stderr") || rc=$?
+}
+
+_revision() { cat "$site/parser-info/lua.revision"; }
+_head() { _git rev-parse HEAD; }
+fits='(identifier) @variable'
+newer='(node_only_a_newer_parser_has) @variable'
+
+echo '=== treesitter: sync script ==='
+
+_fixture "$fits"
+printf 'not a parser' >"$site/parser/lua.so"
+FAKE_TS_MODE=ok _sync
+_assert_eq "sync: rebuilds a parser an earlier run left stale" "0|r2|rebuilt parsers: lua" \
+  "$rc|$(_revision)|$output"
+_assert_eq "sync: publishes the rebuilt parser" "$(git hash-object "$FAKE_TS_PARSER")" \
+  "$(git hash-object "$site/parser/lua.so")"
+_assert_eq "sync: keeps query links as links" "$plugin/runtime/queries/lua" \
+  "$(readlink "$site/queries/lua")"
+_assert_eq "sync: removes its staging directory" no \
+  "$([[ -e $site/.staging ]] && echo yes || echo no)"
+
+FAKE_TS_MODE=fail _sync
+_assert_eq "sync: is silent when every parser is current" "0|" "$rc|$output"
+
+_fixture "$newer"
+FAKE_TS_MODE=fail _sync "$old"
+_assert_eq "sync: a failed rebuild moves the plugin back to matching queries" \
+  "1|$old|r1" "$rc|$(_head)|$(_revision)"
+_assert_eq "sync: says what failed and where the plugin stayed" \
+  "could not rebuild lua; kept nvim-treesitter at ${old:0:8}" "$output"
+
+_fixture "$newer"
+started=$SECONDS
+NVIM_TREESITTER_SYNC_TIMEOUT=1 FAKE_TS_MODE=hang _sync "$old"
+_assert_eq "sync: a rebuild that hangs ends at its deadline and rolls back" "1|$old" "$rc|$(_head)"
+nvim_test_assert "sync: the deadline bounds the wait" test $((SECONDS - started)) -lt 60
+_assert_contains "sync: reports the timeout" "timeout" "$output"
+
+_fixture "$newer"
+FAKE_TS_MODE=fail _sync
+_assert_eq "sync: names broken queries when there is no commit to return to" \
+  "1|$new|could not rebuild lua; queries still broken: lua/highlights" "$rc|$(_head)|$output"
+
+# A held index lock makes the checkout fail.
+_fixture "$newer"
+: >"$plugin/.git/index.lock"
+FAKE_TS_MODE=fail _sync "$old"
+_assert_eq "sync: fails when the old commit cannot be restored" "1|$new" "$rc|$(_head)"
+_assert_contains "sync: reports the failed restore" \
+  "could not restore nvim-treesitter ${old:0:8}" "$output"
+
+_fixture "$fits"
+FAKE_TS_MODE=fail _sync "$old"
+_assert_eq "sync: keeps the update when the old parser fits the new queries" \
+  "0|$new|r1" "$rc|$(_head)|$(_revision)"
+_assert_contains "sync: still reports that failed rebuild" "could not rebuild lua" "$output"
+
+_fixture "$fits"
+rm "$site/parser-info/lua.revision"
+FAKE_TS_MODE=ok _sync
+_assert_eq "sync: rebuilds a parser whose revision was never recorded" "0|r2" "$rc|$(_revision)"
+
+# The old commit wanted another parser than the installed one, so going back
+# would not help.
+_fixture "$newer"
+printf r0 >"$site/parser-info/lua.revision"
+FAKE_TS_MODE=fail _sync "$old"
+_assert_eq "sync: stays on the update when the old commit would not fit either" \
+  "1|$new" "$rc|$(_head)"
+_assert_contains "sync: names the broken queries then" "queries still broken: lua/highlights" "$output"
+
+# A second language that was stale already, but whose queries still load, must
+# not stand in the way of going back.
+_fixture "$newer"
+printf 'return {
+  lua = { install_info = { revision = "r2" }, tier = 1 },
+  c = { install_info = { revision = "r2" }, tier = 1 },
+}\n' >"$plugin/lua/nvim-treesitter/parsers.lua"
+_git commit -qam "manage c"
+cp "${FAKE_TS_PARSER%/*}/c.so" "$site/parser/c.so"
+printf r0 >"$site/parser-info/c.revision"
+FAKE_TS_MODE=fail _sync "$old"
+_assert_eq "sync: another stale language does not prevent going back" "1|$old" "$rc|$(_head)"
+
+_fixture "$fits"
+mkdir -p "$site/.staging/parser"
+printf 'cut short' >"$site/.staging/parser/lua.so"
+printf leftover >"$site/.staging/parser/old.so"
+FAKE_TS_MODE=ok _sync
+_assert_eq "sync: starts over after a run that was killed" "0|r2|no" \
+  "$rc|$(_revision)|$([[ -e $site/.staging ]] && echo yes || echo no)"
+
+_fixture "$fits"
+rm -r "$site/parser-info"
+FAKE_TS_MODE=ok _sync
+_assert_eq "sync: rebuilds when no revisions were ever recorded" "0|r2" "$rc|$(_revision)"
+
+# Lua cannot be rebuilt for NEW, so the plugin goes back. C was already stale at
+# OLD, which wants the parser this run built.
+_fixture "$newer"
+c_entry='c = { install_info = { revision = "c1" }, tier = 1 }'
+_git checkout -q "$old"
+printf 'return { lua = { install_info = { revision = "r1" }, tier = 1 }, %s }\n' "$c_entry" \
+  >"$plugin/lua/nvim-treesitter/parsers.lua"
+mkdir -p "$plugin/runtime/queries/c"
+printf '(identifier) @variable\n' >"$plugin/runtime/queries/c/highlights.scm"
+_git add -A
+_git commit -qm "old with c"
+old=$(_head)
+printf 'return { lua = { install_info = { revision = "r2" }, tier = 1 }, %s }\n' "$c_entry" \
+  >"$plugin/lua/nvim-treesitter/parsers.lua"
+printf '%s\n' "$newer" >"$plugin/runtime/queries/lua/highlights.scm"
+_git commit -qam "new with c"
+printf 'not a parser' >"$site/parser/c.so"
+printf c0 >"$site/parser-info/c.revision"
+ln -s "$plugin/runtime/queries/c" "$site/queries/c"
+FAKE_TS_MODE=only-c _sync "$old"
+_assert_eq "sync: going back keeps a rebuilt parser the old commit wants" "1|$old|r1|c1" \
+  "$rc|$(_head)|$(_revision)|$(cat "$site/parser-info/c.revision")"
+_assert_eq "sync: that parser is the rebuilt one" \
+  "$(git hash-object "${FAKE_TS_PARSER%/*}/c.so")" "$(git hash-object "$site/parser/c.so")"
+
+_fixture '; inherits: base
+(identifier) @variable'
+mkdir -p "$plugin/runtime/queries/base"
+printf '(comment) @comment\n' >"$plugin/runtime/queries/base/highlights.scm"
+FAKE_TS_MODE=requires _sync
+_assert_eq "sync: publishes queries of a newly required language without a parser" \
+  "0|$plugin/runtime/queries/base" "$rc|$(readlink "$site/queries/base")"
+
+echo '=== treesitter: update hook ==='
+
+# The hook with a stand-in for `Lazy! update` that moves the plugin to NEW and
+# quits at once, as lazy.nvim did while its parser rebuild was still running.
+hook_home=$root/home
+mkdir -p "$hook_home/bin" "$hook_home/.config"
+ln -s "$config" "$hook_home/.config/nvim"
+cat >"$hook_home/bin/nvim" <<EOF
+#!${BASH:-/bin/bash}
+[[ -d \$XDG_DATA_HOME/nvim/lazy/lazy.nvim.update.lock ]] || exit 88
+case " \$* " in
+  *'+Lazy! update'*) exec git -C "\$XDG_DATA_HOME/nvim/lazy/nvim-treesitter" checkout -q "\$HOOK_TARGET" ;;
+esac
+exec "$NVIM_TEST_BIN" "\$@"
+EOF
+printf '#!/bin/sh\nexit 1\n' >"$hook_home/bin/pgrep"
+chmod +x "$hook_home/bin/nvim" "$hook_home/bin/pgrep"
+mkdir -p "$root/api/.local/lib/dotfiles/merge-hooks.d"
+cp "$(_nvim_repo_root)/home/.local/lib/dotfiles/merge-hooks.d/nvim.sh" \
+  "$root/api/.local/lib/dotfiles/merge-hooks.d/nvim.sh"
+export NVIM_TEST_PUBLIC_HOOK_API_LOG=$root/hook-api.log
+nvim_test_load_merge_api "$root/api" || _fail "hook: loads"
+
+_hook() {
+  rc=0
+  output=$(
+    set -euo pipefail
+    PREFIX='' HOME=$hook_home XDG_DATA_HOME=$data PATH=$hook_home/bin:$PATH HOOK_TARGET=$new merge 2>&1
+  ) || rc=$?
+}
+
+_fixture "$fits"
+_git checkout -q "$old"
+FAKE_TS_MODE=ok _hook
+_assert_eq "hook: rebuilds parsers after an update that quit early" "0|$new|r2" \
+  "$rc|$(_head)|$(_revision)"
+_assert_contains "hook: reports the rebuild" "Tree-sitter: rebuilt parsers: lua" "$output"
+
+_fixture "$fits"
+FAKE_TS_MODE=ok _hook
+_assert_eq "hook: rebuilds stale parsers when the plugin did not change" "0|r2" "$rc|$(_revision)"
+
+_fixture "$newer"
+_git checkout -q "$old"
+FAKE_TS_MODE=fail _hook
+_assert_eq "hook: a failed rebuild fails the hook and restores the plugin" "1|$old" "$rc|$(_head)"
+_assert_contains "hook: reports the failed rebuild" \
+  "Tree-sitter: could not rebuild lua; kept nvim-treesitter at ${old:0:8}" "$output"
+_assert_eq "hook: releases its lock after a failed rebuild" no \
+  "$([[ -e $data/nvim/lazy/lazy.nvim.update.lock ]] && echo yes || echo no)"
+
+echo '=== treesitter: lazy.nvim build step ==='
+
+# Run the build step as lazy.nvim does, in a coroutine resumed after yields.
+cat >"$root/build.lua" <<'LUA'
+vim.opt.rtp:prepend(vim.env.TEST_CONFIG)
+vim.fn.stdpath = (function(stdpath)
+  return function(what)
+    return what == "config" and vim.env.TEST_CONFIG or stdpath(what)
+  end
+end)(vim.fn.stdpath)
+if vim.env.BUILD_PROGPATH then
+  -- v:progpath is read-only, so shadow the table the module reads it from.
+  vim.v = setmetatable({ progpath = vim.env.BUILD_PROGPATH }, { __index = vim.v })
+end
+local task = coroutine.create(function()
+  require("config.treesitter").build({ dir = arg[1], _ = { updated = { from = arg[2] } } })
+end)
+local yields = 0
+while coroutine.status(task) ~= "dead" do
+  local ok, out = coroutine.resume(task)
+  if not ok then
+    print("error: " .. vim.split(out, "\n")[1])
+  elseif out then
+    print("message: " .. vim.split(out, "\n")[1])
+  end
+  yields = yields + 1
+  vim.wait(10)
+end
+print("waited: " .. tostring(yields > 1))
+LUA
+_build() {
+  output=$(XDG_DATA_HOME=$data TEST_CONFIG=$config "$NVIM_TEST_BIN" --clean --headless \
+    -l "$root/build.lua" "$plugin" "$old" 2>&1)
+  output=$(_nvim_lf "$output")
+}
+
+_fixture "$fits"
+FAKE_TS_MODE=ok _build
+_assert_eq "build: waits for the rebuild and reports it" \
+  $'message: rebuilt parsers: lua\nwaited: true' "$output"
+_assert_eq "build: the parser is rebuilt when the step ends" r2 "$(_revision)"
+
+_fixture "$newer"
+FAKE_TS_MODE=fail _build
+_assert_contains "build: a failed rebuild fails the step" "error: could not rebuild lua" "$output"
+_assert_eq "build: a failed rebuild restores the plugin" "$old" "$(_head)"
+
+# As on Termux, where the running executable is Android's linker.
+_fixture "$fits"
+prefix=$(_tmpdir)
+mkdir -p "$prefix/bin" "$prefix/share/nvim"
+ln -s "$NVIM_TEST_BIN" "$prefix/bin/nvim"
+ln -s "$("$NVIM_TEST_BIN" --clean --headless -c 'lua io.stdout:write(vim.env.VIMRUNTIME)' \
+  -c 'qa!' 2>/dev/null)" "$prefix/share/nvim/runtime"
+BUILD_PROGPATH=/system/bin/linker64 VIMRUNTIME=$prefix/share/nvim/runtime \
+  FAKE_TS_MODE=ok _build
+_assert_eq "build: finds nvim when progpath names another program" r2 "$(_revision)"
+
+_fixture "$fits"
+NVIM_LAZY_UPDATE=1 FAKE_TS_MODE=ok _build
+_assert_eq "build: leaves the scheduled update's rebuild to the hook" "waited: false|r1" \
+  "$output|$(_revision)"
+
+echo '=== treesitter: plugin queries ==='
+
+cat >"$root/query.lua" <<'LUA'
+vim.opt.rtp:prepend(vim.env.TEST_CONFIG)
+vim.opt.rtp:append(vim.env.TEST_THIRD_PARTY)
+vim.opt.rtp:append(vim.env.TEST_THIRD_PARTY .. "/after")
+-- --clean leaves the user's data directory off the runtimepath.
+vim.opt.rtp:prepend(vim.fn.stdpath("data") .. "/site")
+local treesitter = require("config.treesitter")
+treesitter.setup()
+local ok, query = pcall(vim.treesitter.query.get, "lua", arg[1])
+if not ok then
+  print("error")
+else
+  local has = {}
+  for _, name in ipairs(query and query.captures or {}) do
+    has[name] = true
+  end
+  print(("stock=%s fits=%s rejected=%s trimmed=%s"):format(
+    tostring(has.keyword or false),
+    tostring(has["test.fits"] or false),
+    tostring(has["test.rejected"] or false),
+    tostring(treesitter.trimmed["lua/" .. arg[1]] ~= nil)
+  ))
+end
+LUA
+_query() {
+  output=$(XDG_DATA_HOME=$data TEST_CONFIG=$config TEST_THIRD_PARTY=$third \
+    "$NVIM_TEST_BIN" --clean --headless -l "$root/query.lua" "$1" 2>&1)
+  output=$(_nvim_lf "$output")
+}
+
+data=$(_tmpdir)
+third=$(_tmpdir)
+mkdir -p "$third/after/queries/lua" "$third/queries/lua"
+printf '%s\n' ';; extends' '; comment' '(identifier) @test.fits' \
+  '((unknown_node) @test.rejected' '  (#set! "priority" 200))' \
+  >"$third/after/queries/lua/highlights.scm"
+_query highlights
+_assert_eq "queries: an extension keeps only the patterns the parser accepts" \
+  "stock=true fits=true rejected=false trimmed=true" "$output"
+
+cp "$third/after/queries/lua/highlights.scm" "$third/queries/lua/standalone.scm"
+_query standalone
+_assert_eq "queries: a plugin's own query is trimmed the same way" \
+  "stock=false fits=true rejected=false trimmed=true" "$output"
+
+printf 'in the way\n' >"$root/not-a-dir"
+XDG_CACHE_HOME=$root/not-a-dir _query highlights
+_assert_eq "queries: without a writable cache the extension is dropped, not fatal" \
+  "stock=true fits=false rejected=false trimmed=true" "$output"
+
+printf '%s\n' ';; extends' '(identifier) @test.fits' >"$third/after/queries/lua/highlights.scm"
+_query highlights
+_assert_eq "queries: a fitting extension is used as it is" \
+  "stock=true fits=true rejected=false trimmed=false" "$output"
+
+mkdir -p "$third/after/queries/query"
+printf '%s\n' ';; extends' '(unknown_node) @injection.content' \
+  >"$third/after/queries/query/injections.scm"
+printf '%s\n' ';; extends' '(unknown_node) @test.rejected' \
+  >"$third/after/queries/lua/highlights.scm"
+_query highlights
+_assert_eq "queries: a rejected query for the query language cannot recurse" \
+  "stock=true fits=false rejected=false trimmed=true" "$output"
+
+mkdir -p "$data/nvim/site/queries/lua"
+printf '%s\n' "$newer" >"$data/nvim/site/queries/lua/highlights.scm"
+_query highlights
+_assert_eq "queries: a stock query that does not fit still fails" error "$output"
+
+_test_summary

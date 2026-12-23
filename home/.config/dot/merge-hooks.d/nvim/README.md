@@ -14,5 +14,15 @@ owner record and confirming the recorded process identity has exited; otherwise
 the next run retries after the editor exits or another updater releases the
 lock.
 
+Updating nvim-treesitter changes its queries at once, but the compiled parsers
+only after a rebuild, and a query that names a node type its parser lacks fails
+entirely. So after every Lazy update, changed or not, the hook runs
+`~/.config/nvim/lua/config/treesitter-sync.lua` under the same lock. It rebuilds
+outdated parsers in a staging directory, within a deadline, and loads every
+query against them before publishing. When a rebuild fails and the new queries
+need it, the script checks out the plugin's previous commit and the hook fails,
+so `dot update` reports it. If the old parser still fits, the hook only logs the
+failure. The next run retries either way.
+
 The executable implementation lives at
 `~/.local/lib/dotfiles/merge-hooks.d/nvim.sh`.

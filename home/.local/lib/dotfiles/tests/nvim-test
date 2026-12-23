@@ -596,6 +596,9 @@ EOF
   override_probe=$(_tmpdir)
   cat >"$override_probe/probe.lua" <<'EOF'
 local last_wins = { "init", "config", "build" }
+-- The editor replaces LazyVim's build step for this plugin on purpose, because
+-- that one does not wait for its parser rebuild; see config.treesitter.
+local intended = { ["nvim-treesitter.build"] = require("config.treesitter").build }
 local fragments = require("lazy.core.config").spec.meta.fragments.fragments
 local sets, problems = {}, {}
 for _, fragment in pairs(fragments) do
@@ -618,7 +621,9 @@ for key, values in pairs(sets) do
       differs = true
     end
   end
-  if #values > 1 and differs then
+  local name, field = key:match("^(.*)%.([^.]+)$")
+  local plugin = require("lazy.core.config").plugins[name]
+  if #values > 1 and differs and not (intended[key] and plugin[field] == intended[key]) then
     problems[#problems + 1] = key
   end
 end
@@ -631,6 +636,31 @@ EOF
   _nvim_full_config_probe "$override_probe/result" "$override_probe/probe.lua"
   _assert_file_content "no plugin init, config, or build hook is set by more than one spec" \
     "" "$override_probe/result"
+
+  # The parser sync calls these from outside a config, so an upstream rename
+  # would otherwise first show as a failed scheduled update.
+  treesitter_probe=$(_tmpdir)
+  cat >"$treesitter_probe/probe.lua" <<'EOF'
+local problems = {}
+local ok, plugin = pcall(require, "nvim-treesitter")
+if not ok or type(plugin.setup) ~= "function" or plugin.install == nil then
+  problems[#problems + 1] = "nvim-treesitter setup or install is missing"
+end
+local parser = require("nvim-treesitter.parsers").vim
+if type(vim.tbl_get(parser or {}, "install_info", "revision")) ~= "string" then
+  problems[#problems + 1] = "parsers.lua records no revision"
+end
+if require("lazy.core.config").plugins["nvim-treesitter"].build ~= require("config.treesitter").build then
+  problems[#problems + 1] = "another build step is in effect"
+end
+if require("lazy.core.config").plugins["nvim-treesitter"].init ~= require("config.treesitter").setup then
+  problems[#problems + 1] = "plugin queries are not filtered"
+end
+vim.fn.writefile({ table.concat(problems, "|") }, vim.env.NVIM_TEST_PROBE_FILE)
+EOF
+  _nvim_full_config_probe "$treesitter_probe/result" "$treesitter_probe/probe.lua"
+  _assert_file_content "nvim-treesitter still offers what the parser sync uses" \
+    "" "$treesitter_probe/result"
 
   mason_probe=$(_tmpdir)
   cat >"$mason_probe/probe.lua" <<'EOF'

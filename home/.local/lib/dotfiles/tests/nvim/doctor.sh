@@ -472,6 +472,38 @@ end })'
   _assert_eq "nvim doctor startup: reports a probe that exceeds its deadline" \
     "warn"$'\t'"no result within ${_DR_NVIM_PROBE_TIMEOUT}s; start nvim to inspect" "$record"
 
+  # The real query check, against the bundled Lua parser: clean, with a plugin
+  # query the parser rejects in part, then with a stock query it rejects.
+  case_dir=$tmp/startup-queries
+  mkdir -p "$case_dir/config/nvim/lua/config" "$case_dir/config/nvim/after/queries/lua"
+  ln -s "$checkout_config/lua/config/treesitter.lua" \
+    "$case_dir/config/nvim/lua/config/treesitter.lua"
+  _nvim_doctor_init "$case_dir/config/nvim" ready 'require("config.treesitter").setup()'
+  _nvim_doctor_case "$case_dir"
+  record=$(_nvim_doctor_record "nvim treesitter queries load")
+  _assert_contains "nvim doctor queries: reports matching parsers and queries" \
+    $'ok\t' "$record"
+  _assert_not_contains "nvim doctor queries: mentions no skipped patterns" "skipped" "$record"
+
+  printf '%s\n' ';; extends' '(unknown_node) @test' \
+    >"$case_dir/config/nvim/after/queries/lua/highlights.scm"
+  _nvim_doctor_case "$case_dir"
+  record=$(_nvim_doctor_record "nvim treesitter queries load")
+  _assert_contains "nvim doctor queries: names plugin queries used in part" \
+    "skipped in lua/highlights" "$record"
+  _assert_eq "nvim doctor queries: leaves the user's cache alone" "" \
+    "$(find "$case_dir/cache" -type f)"
+
+  mkdir -p "$case_dir/data/nvim/site/queries/lua"
+  printf '(unknown_node) @test\n' >"$case_dir/data/nvim/site/queries/lua/folds.scm"
+  _nvim_doctor_case "$case_dir"
+  record=$(_nvim_doctor_record "nvim treesitter queries do not fit")
+  _assert_contains "nvim doctor queries: fails naming the broken query and the repair" \
+    $'fail\tlua/folds; run dot update' "$record"
+  _assert_contains "nvim doctor queries: gives Neovim's reason" "unknown_node" "$record"
+  _assert_eq "nvim doctor queries: a broken query is not a startup error" $'ok\t' \
+    "$(_nvim_doctor_record "nvim config loads")"
+
   # A busy Neovim ignores SIGTERM; the real deadline must escalate to SIGKILL.
   if [[ -e $NVIM_DOCTOR_BIN/timeout ]]; then
     echo "SKIP: real startup deadline (no timeout or gtimeout on this host)"
