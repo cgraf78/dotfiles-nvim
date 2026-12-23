@@ -653,6 +653,9 @@ end
 if require("lazy.core.config").plugins["nvim-treesitter"].build ~= require("config.treesitter").build then
   problems[#problems + 1] = "another build step is in effect"
 end
+if require("lazy.core.config").plugins["nvim-treesitter"].init ~= require("config.treesitter").setup then
+  problems[#problems + 1] = "plugin queries are not filtered"
+end
 vim.fn.writefile({ table.concat(problems, "|") }, vim.env.NVIM_TEST_PROBE_FILE)
 EOF
   _nvim_full_config_probe "$treesitter_probe/result" "$treesitter_probe/probe.lua"

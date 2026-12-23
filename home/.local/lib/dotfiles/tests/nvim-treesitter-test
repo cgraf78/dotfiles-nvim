@@ -75,6 +75,14 @@ function M.install(langs, opts)
       elseif mode == "fail" then
         io.stderr:write("download failed\n")
         return false
+      elseif mode == "only-c" then
+        local source = vim.fs.dirname(vim.env.FAKE_TS_PARSER) .. "/c.so"
+        assert(vim.uv.fs_copyfile(source, dir .. "/parser/c.so"))
+        vim.fn.writefile({ "c1" }, dir .. "/parser-info/c.revision", "b")
+        return false
+      elseif mode == "requires" then
+        local root = vim.fs.dirname(vim.fs.dirname(vim.fs.dirname(debug.getinfo(1, "S").source:sub(2))))
+        assert(vim.uv.fs_symlink(root .. "/runtime/queries/base", dir .. "/queries/base"))
       end
       vim.fn.delete(dir .. "/parser/lua.so")
       assert(vim.uv.fs_copyfile(vim.env.FAKE_TS_PARSER, dir .. "/parser/lua.so"))
@@ -185,8 +193,49 @@ _assert_eq "sync: another stale language does not prevent going back" "1|$old" "
 
 _fixture "$fits"
 mkdir -p "$site/.staging/parser"
+printf 'cut short' >"$site/.staging/parser/lua.so"
+printf leftover >"$site/.staging/parser/old.so"
 FAKE_TS_MODE=ok _sync
-_assert_eq "sync: starts over after a run that was killed" "0|r2" "$rc|$(_revision)"
+_assert_eq "sync: starts over after a run that was killed" "0|r2|no" \
+  "$rc|$(_revision)|$([[ -e $site/.staging ]] && echo yes || echo no)"
+
+_fixture "$fits"
+rm -r "$site/parser-info"
+FAKE_TS_MODE=ok _sync
+_assert_eq "sync: rebuilds when no revisions were ever recorded" "0|r2" "$rc|$(_revision)"
+
+# Lua cannot be rebuilt for NEW, so the plugin goes back. C was already stale at
+# OLD, which wants the parser this run built.
+_fixture "$newer"
+c_entry='c = { install_info = { revision = "c1" }, tier = 1 }'
+_git checkout -q "$old"
+printf 'return { lua = { install_info = { revision = "r1" }, tier = 1 }, %s }\n' "$c_entry" \
+  >"$plugin/lua/nvim-treesitter/parsers.lua"
+mkdir -p "$plugin/runtime/queries/c"
+printf '(identifier) @variable\n' >"$plugin/runtime/queries/c/highlights.scm"
+_git add -A
+_git commit -qm "old with c"
+old=$(_head)
+printf 'return { lua = { install_info = { revision = "r2" }, tier = 1 }, %s }\n' "$c_entry" \
+  >"$plugin/lua/nvim-treesitter/parsers.lua"
+printf '%s\n' "$newer" >"$plugin/runtime/queries/lua/highlights.scm"
+_git commit -qam "new with c"
+printf 'not a parser' >"$site/parser/c.so"
+printf c0 >"$site/parser-info/c.revision"
+ln -s "$plugin/runtime/queries/c" "$site/queries/c"
+FAKE_TS_MODE=only-c _sync "$old"
+_assert_eq "sync: going back keeps a rebuilt parser the old commit wants" "1|$old|r1|c1" \
+  "$rc|$(_head)|$(_revision)|$(cat "$site/parser-info/c.revision")"
+_assert_eq "sync: that parser is the rebuilt one" \
+  "$(git hash-object "${FAKE_TS_PARSER%/*}/c.so")" "$(git hash-object "$site/parser/c.so")"
+
+_fixture '; inherits: base
+(identifier) @variable'
+mkdir -p "$plugin/runtime/queries/base"
+printf '(comment) @comment\n' >"$plugin/runtime/queries/base/highlights.scm"
+FAKE_TS_MODE=requires _sync
+_assert_eq "sync: publishes queries of a newly required language without a parser" \
+  "0|$plugin/runtime/queries/base" "$rc|$(readlink "$site/queries/base")"
 
 echo '=== treesitter: update hook ==='
 

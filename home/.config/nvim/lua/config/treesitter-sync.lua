@@ -92,27 +92,55 @@ local function stale(dir)
   return langs
 end
 
---- Whether the installed parsers of these languages are the ones that plugin
---- commit wanted. Going back to any other commit would not repair them.
+--- The parser table of an earlier plugin commit, if the installed parsers of
+--- these languages are the ones it wanted. Going back to any other commit would
+--- not repair them.
 --- @param commit string?
 --- @param langs string[]
---- @return boolean
-local function fits_commit(commit, langs)
+--- @return table?
+local function parsers_fitting(commit, langs)
   if not commit then
-    return false
+    return nil
   end
   local ok, out = run({ "git", "-C", plugin, "show", commit .. ":lua/nvim-treesitter/parsers.lua" })
   local chunk = ok and loadstring(out)
   local loaded, parsers = pcall(chunk or error)
   if not loaded or type(parsers) ~= "table" then
-    return false
+    return nil
   end
   for _, lang in ipairs(langs) do
     if wanted(parsers, lang) ~= installed(site, lang) then
-      return false
+      return nil
     end
   end
-  return true
+  return parsers
+end
+
+--- Move rebuilt languages from staging into place.
+---
+--- Renaming over a parser leaves it intact for a process that has it loaded. The
+--- revision goes last, so a run killed in between leaves the language outdated
+--- and the next run rebuilds it.
+--- @param parsers table? publish only parsers this plugin version wants
+local function publish(parsers)
+  for name in vim.fs.dir(staging .. "/parser") do
+    local lang = name:match("^(.*)%.so$")
+    local revision = lang and installed(staging, lang)
+    if
+      revision
+      and revision ~= installed(site, lang)
+      and (not parsers or revision == wanted(parsers, lang))
+    then
+      local queries = "/queries/" .. lang
+      if uv.fs_lstat(staging .. queries) then
+        vim.fn.delete(site .. queries, "rf")
+        assert(uv.fs_rename(staging .. queries, site .. queries))
+      end
+      for _, file in ipairs({ "/parser/" .. name, "/parser-info/" .. lang .. ".revision" }) do
+        assert(uv.fs_rename(staging .. file, site .. file))
+      end
+    end
+  end
 end
 
 vim.opt.runtimepath:prepend(plugin)
@@ -124,6 +152,7 @@ end
 vim.fn.delete(staging, "rf")
 vim.fn.mkdir(staging, "p")
 for _, part in ipairs(parts) do
+  vim.fn.mkdir(site .. "/" .. part, "p")
   -- -P keeps the query links as links.
   local ok, err = run({ "cp", "-RP", site .. "/" .. part, staging .. "/" .. part })
   if not ok then
@@ -160,33 +189,27 @@ local reason = #failed == 0 and ""
     ran and "" or " (" .. tostring(err):gsub("\n.*", "") .. ")"
   )
 
-if #needed > 0 and fits_commit(previous, needed) then
+local old_parsers = #needed > 0 and parsers_fitting(previous, needed)
+if old_parsers then
   local ok, git_err = run({ "git", "-C", plugin, "checkout", "--quiet", previous })
-  finish(
-    1,
-    ok and ("%s; kept nvim-treesitter at %s"):format(reason, previous:sub(1, 8))
-      or ("%s; could not restore nvim-treesitter %s: %s"):format(
-        reason,
-        previous:sub(1, 8),
-        git_err
-      )
-  )
+  if not ok then
+    finish(
+      1,
+      ("%s; could not restore nvim-treesitter %s: %s"):format(reason, previous:sub(1, 8), git_err)
+    )
+  end
+  -- A language that was stale before this update may have been repaired.
+  publish(old_parsers)
+  finish(1, ("%s; kept nvim-treesitter at %s"):format(reason, previous:sub(1, 8)))
 end
 
--- Renaming over a parser leaves it intact for a process that has it loaded. The
--- revision goes last, so a run killed in between leaves the language outdated
--- and the next run rebuilds it.
-for name in vim.fs.dir(staging .. "/parser") do
-  local lang = name:match("^(.*)%.so$")
-  if lang and installed(staging, lang) ~= installed(site, lang) then
-    local queries = "/queries/" .. lang
-    if uv.fs_lstat(staging .. queries) then
-      vim.fn.delete(site .. queries, "rf")
-      assert(uv.fs_rename(staging .. queries, site .. queries))
-    end
-    for _, file in ipairs({ "/parser/" .. name, "/parser-info/" .. lang .. ".revision" }) do
-      assert(uv.fs_rename(staging .. file, site .. file))
-    end
+publish()
+-- Languages other queries inherit from, such as `ecma`, have no parser. The
+-- installer adds the ones a rebuilt language newly requires.
+for lang in vim.fs.dir(staging .. "/queries") do
+  local queries = "/queries/" .. lang
+  if not uv.fs_lstat(site .. queries) then
+    assert(uv.fs_rename(staging .. queries, site .. queries))
   end
 end
 
