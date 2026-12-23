@@ -175,9 +175,15 @@ function M.build(plugin)
     return
   end
   local updated = plugin._ and plugin._.updated or {}
+  -- Termux starts programs through Android's linker, which is then what
+  -- progpath names, so anything but nvim falls back to PATH.
+  local nvim = vim.v.progpath
+  if not vim.fs.basename(nvim):match("^nvim") then
+    nvim = "nvim"
+  end
   local result
   vim.system({
-    vim.v.progpath,
+    nvim,
     "--clean",
     "--headless",
     "-l",
@@ -185,7 +191,7 @@ function M.build(plugin)
     plugin.dir,
     vim.fn.stdpath("data") .. "/site",
     updated.from,
-  }, { text = true }, function(out)
+  }, { text = true, env = { NVIM_LAUNCHER_FORCE_NEW = "1" } }, function(out)
     result = out
   end)
   while not result do

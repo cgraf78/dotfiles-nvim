@@ -249,6 +249,10 @@ vim.fn.stdpath = (function(stdpath)
     return what == "config" and vim.env.TEST_CONFIG or stdpath(what)
   end
 end)(vim.fn.stdpath)
+if vim.env.BUILD_PROGPATH then
+  -- v:progpath is read-only, so shadow the table the module reads it from.
+  vim.v = setmetatable({ progpath = vim.env.BUILD_PROGPATH }, { __index = vim.v })
+end
 local task = coroutine.create(function()
   require("config.treesitter").build({ dir = arg[1], _ = { updated = { from = arg[2] } } })
 end)
@@ -281,6 +285,13 @@ _fixture "$newer"
 FAKE_TS_MODE=fail _build
 _assert_contains "build: a failed rebuild fails the step" "error: could not rebuild lua" "$output"
 _assert_eq "build: a failed rebuild restores the plugin" "$old" "$(_head)"
+
+# As on Termux, where the running executable is Android's linker.
+_fixture "$fits"
+mkdir -p "$root/linker/bin"
+ln -s "$NVIM_TEST_BIN" "$root/linker/bin/nvim"
+BUILD_PROGPATH=/system/bin/linker64 PATH=$root/linker/bin:$PATH FAKE_TS_MODE=ok _build
+_assert_eq "build: finds nvim when progpath names another program" r2 "$(_revision)"
 
 _fixture "$fits"
 NVIM_LAZY_UPDATE=1 FAKE_TS_MODE=ok _build

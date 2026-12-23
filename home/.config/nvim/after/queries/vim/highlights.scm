@@ -6,9 +6,9 @@
 ((command name: (command_name) @command)
   ; Flow control keeps its keyword color, abbreviations included.
   (#not-lua-match? @command "^call?$")
-  (#not-lua-match? @command "^retu?r?n?$")
+  (#not-lua-match? @command "^retu[r]?n?$")
   (#not-lua-match? @command "^finis?h?$")
-  (#not-lua-match? @command "^th?r?o?w?$")
+  (#not-lua-match? @command "^th[r]?o?w?$")
   (#not-lua-match? @command "^break?$")
   (#not-lua-match? @command "^cont?i?n?u?e?$")
   (#set! "priority" 200))

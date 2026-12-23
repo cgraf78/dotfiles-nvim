@@ -545,7 +545,9 @@ LUA
     _dr_ok "nvim config loads without errors"
   fi
 
-  if ((broken > 0)); then
+  if ((missing > 0)); then
+    : # The row above names the repair; queries may be missing for that reason.
+  elif ((broken > 0)); then
     _dr_fail "nvim treesitter queries do not fit their parsers" \
       "$(_dr_nvim_one_line "$broken_names; run dot update with nvim closed; $first_broken")"
   elif [[ -n $languages ]]; then
