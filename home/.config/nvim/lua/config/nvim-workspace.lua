@@ -5,6 +5,9 @@ local shell_filetypes = { "bash", "sh", "zsh" }
 local vcs_markers = { ".git", ".hg", ".jj", ".svn" }
 local dotfiles_tracked_cache = nil
 
+-- How long quitting may wait for Git. It usually answers within 50 ms.
+local exit_git_timeout_ms = 250
+
 local home_files = {
   ".bashrc",
   ".bash_profile",
@@ -155,6 +158,33 @@ local function dotfiles_index_identity(git_dir)
   return table.concat(fields, ":")
 end
 
+-- Run Git and return its result, or nil when it took too long while quitting.
+--
+-- The session save at exit asks for the tracked root too, and a machine that is
+-- slow to start processes must not keep the editor open for it.
+--
+-- `SystemObj:wait()` fits neither case. It waits for the output to close, which
+-- a child of a `git` wrapper can hold open after Git is done, and with a
+-- timeout it waits up to twice as long and can then return nothing.
+local function run_git(args)
+  if vim.v.exiting == vim.NIL then
+    local stdout = vim.fn.system(args)
+    return { code = vim.v.shell_error, signal = 0, stdout = stdout }
+  end
+
+  local result
+  local process = vim.system(args, { text = true }, function(completed)
+    result = completed
+  end)
+  vim.wait(exit_git_timeout_ms, function()
+    return result ~= nil
+  end, 5, true)
+  if not result then
+    process:kill("sigterm")
+  end
+  return result
+end
+
 local function dotfiles_tracked_root(cwd)
   local root = home()
   if not contains(root, cwd) then
@@ -201,12 +231,19 @@ local function dotfiles_tracked_root(cwd)
     args[#args + 1] = rel .. "/**"
   end
 
-  local tracked = vim.fn.system(args)
-  if vim.v.shell_error ~= 0 then
+  local result = run_git(args)
+  if not result then
+    -- Too late to know. HOME is the safe answer: its session is saved for any
+    -- file below it, while "not tracked" would save this session over the one
+    -- of the file's own directory.
+    return root
+  end
+  -- A process that died from a signal has exit code 0 here.
+  if result.code ~= 0 or result.signal ~= 0 then
     return nil
   end
 
-  local tracked_root = tracked ~= "" and root or false
+  local tracked_root = result.stdout ~= "" and root or false
   -- Workspace pickers commonly ask about the same path several times in one
   -- interaction. Keep only that result in memory, and bind it to the complete
   -- client-index identity so staging or atomic index replacement invalidates it.
