@@ -1341,6 +1341,74 @@ expected="$(printf 'nil\n%s' "$WORKSPACE_RETRY_HOME")"
 _assert_eq "nvim-workspace: failed HOME lookup is retried instead of cached" \
   "$expected" "$result"
 
+# A Git that a signal ended has not answered, although its exit code reads 0.
+rm "$WORKSPACE_RETRY_STATE"
+cat >"$WORKSPACE_RETRY_BIN/git" <<'EOF'
+#!/usr/bin/env sh
+if [ ! -e "$WORKSPACE_RETRY_STATE" ]; then
+  : >"$WORKSPACE_RETRY_STATE"
+  kill -KILL $$
+fi
+printf '%s\n' '.config/shell/profile.sh'
+EOF
+result=$(WORKSPACE_RETRY_STATE="$WORKSPACE_RETRY_STATE" \
+  PATH="$WORKSPACE_RETRY_BIN:$PATH" _nvim_lua "
+  vim.env.HOME = vim.env.WORKSPACE_RETRY_HOME
+  local detector = require('config.nvim-workspace').options().workspace.home_workspace_detector
+  print(tostring(detector(vim.env.WORKSPACE_RETRY_HOME .. '/.config/shell')))
+  print(detector(vim.env.WORKSPACE_RETRY_HOME .. '/.config/shell'))
+")
+_assert_eq "nvim-workspace: a killed HOME lookup is retried instead of cached" \
+  "$expected" "$result"
+
+# A child that keeps the output open after Git is done must not hold the editor.
+WORKSPACE_CHILD_BIN=$(_tmpdir)
+cat >"$WORKSPACE_CHILD_BIN/git" <<'EOF'
+#!/usr/bin/env sh
+printf '%s\n' '.config/shell/profile.sh'
+sleep 20 &
+EOF
+chmod +x "$WORKSPACE_CHILD_BIN/git"
+result=$(PATH="$WORKSPACE_CHILD_BIN:$PATH" _nvim_lua "
+  vim.env.HOME = vim.env.WORKSPACE_RETRY_HOME
+  local detector = require('config.nvim-workspace').options().workspace.home_workspace_detector
+  local start = vim.uv.hrtime()
+  local root = detector(vim.env.WORKSPACE_RETRY_HOME .. '/.config/shell')
+  print(tostring(root), (vim.uv.hrtime() - start) / 1e9 < 5)
+")
+_assert_eq "nvim-workspace: a HOME lookup does not wait for a child Git left behind" \
+  "$WORKSPACE_RETRY_HOME true" "$result"
+
+# The session save at exit runs the detector. This Git tracks nothing, so the
+# answers differ: nil when it answers in time, HOME when quitting gave up on it.
+# The slow one leaves its output open in a child, as a wrapper can.
+WORKSPACE_EXIT_BIN=$(_tmpdir)
+cat >"$WORKSPACE_EXIT_BIN/git" <<'EOF'
+#!/usr/bin/env sh
+[ -z "${WORKSPACE_SLOW_GIT:-}" ] || sleep 20
+EOF
+chmod +x "$WORKSPACE_EXIT_BIN/git"
+_workspace_exit_lookup() {
+  PATH="$WORKSPACE_EXIT_BIN:$PATH" _nvim_lua "
+  vim.env.HOME = vim.env.WORKSPACE_RETRY_HOME
+  local detector = require('config.nvim-workspace').options().workspace.home_workspace_detector
+  vim.api.nvim_create_autocmd('VimLeavePre', { callback = function()
+    local start = vim.uv.hrtime()
+    local root = detector(vim.env.WORKSPACE_RETRY_HOME .. '/.config/shell')
+    -- The limit is far below this; the rest is room for a busy machine.
+    print(tostring(root), (vim.uv.hrtime() - start) / 1e9 < 5)
+  end })
+"
+}
+_assert_eq "nvim-workspace: quitting gives up on a Git that hangs and answers HOME" \
+  "$WORKSPACE_RETRY_HOME true" "$(WORKSPACE_SLOW_GIT=1 _workspace_exit_lookup)"
+# A busy machine may miss the limit once, but not every time.
+for _ in 1 2 3 4 5; do
+  result=$(_workspace_exit_lookup)
+  [[ $result == "nil true" ]] && break
+done
+_assert_eq "nvim-workspace: quitting uses the answer of a working Git" "nil true" "$result"
+
 WORKSPACE_HOME_FALLBACK=$(_tmpdir)
 export WORKSPACE_HOME_FALLBACK
 WORKSPACE_EMPTY_BIN=$(_tmpdir)

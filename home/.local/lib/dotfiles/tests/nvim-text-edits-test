@@ -1,0 +1,261 @@
+#!/usr/bin/env bash
+# Tests that many text edits reach a Markdown buffer without parsing it again
+# for each one (config/text-edits.lua), and that nothing else about applying
+# edits changes.
+#
+# The suite counts parses instead of measuring time, and compares every result
+# with Neovim's own function. It needs only the Markdown parser that Neovim
+# bundles.
+set -u
+# shellcheck source=nvim/helpers.sh
+. "${BASH_SOURCE[0]%/*}/nvim/helpers.sh"
+
+_test_managed_nvim_bin || exit 1
+NVIM_TEST_BIN=$REPLY
+_require_nvim_version "nvim-text-edits-test" "$NVIM_TEST_BIN"
+
+root=$(_tmpdir)
+export XDG_STATE_HOME=$root/state XDG_CACHE_HOME=$root/cache XDG_DATA_HOME=$root/data
+export NVIM_LOG_FILE=$root/nvim.log
+TEST_CONFIG=$(_nvim_repo_root)/home/.config/nvim
+export TEST_CONFIG
+
+if ! "$NVIM_TEST_BIN" --clean --headless \
+  -c 'lua vim.cmd(pcall(vim.treesitter.language.add, "markdown") and vim.treesitter.language.add("markdown") and "qa!" or "cq")' \
+  >/dev/null 2>&1; then
+  echo "SKIP: nvim-text-edits-test (this Neovim bundles no Markdown parser)"
+  exit 0
+fi
+
+# Prelude of every case: a document of paragraphs in a window that conceals,
+# one edit per paragraph, and a count of the parses while edits are applied.
+cat >"$root/prelude.lua" <<'LUA'
+vim.opt.rtp:prepend(vim.env.TEST_CONFIG)
+local LanguageTree = require("vim.treesitter.languagetree")
+local parses, counting = 0, false
+local parse = LanguageTree.parse
+LanguageTree.parse = function(...)
+  parses = parses + (counting and 1 or 0)
+  return parse(...)
+end
+
+-- Two lines per paragraph, or six with a code block, whose fences are hidden.
+function _G.document(filetype, block)
+  local lines = {}
+  for i = 1, 40 do
+    vim.list_extend(lines, { "paragraph `" .. i .. "` text", "" })
+    vim.list_extend(lines, block and { "```sh", "echo " .. i, "```", "" } or {})
+  end
+  -- One full window, whatever the previous document left behind.
+  vim.cmd("silent only")
+  vim.api.nvim_win_set_buf(0, vim.api.nvim_create_buf(true, false))
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, lines)
+  vim.treesitter.start(0, filetype)
+  vim.treesitter.get_parser(0, filetype):parse(true)
+  vim.wo.conceallevel = 2
+  vim.fn.winrestview({ topline = 11, lnum = 21, col = 3 })
+  vim.cmd.redraw()
+  return vim.api.nvim_get_current_buf()
+end
+
+function _G.edits(count, spacing, text)
+  local list = {}
+  for i = 1, count do
+    local at = { line = (spacing or 2) * (i - 1), character = 0 }
+    list[i] = { range = { start = at, ["end"] = at }, newText = text or "changed " }
+  end
+  return list
+end
+
+-- Everything an edit may move, as one comparable value. `curswant` stays out:
+-- reading it here changes what Neovim alone does with it. It has its own case.
+function _G.state(buf)
+  local view = vim.fn.winsaveview()
+  view.curswant = nil
+  local marks = vim.api.nvim_buf_get_extmarks(buf, vim.api.nvim_create_namespace("test"), 0, -1, {})
+  return vim.inspect({ vim.api.nvim_buf_get_lines(buf, 0, -1, false), view, marks })
+end
+
+function _G.apply(...)
+  parses, counting = 0, true
+  local ok, err = pcall(vim.lsp.util.apply_text_edits, ...)
+  counting = false
+  return parses, ok, err
+end
+
+_G.setup = function()
+  require("config.text-edits").setup()
+end
+LUA
+
+# Run one Lua case after the prelude; REPLY is what it prints. Wait for the end
+# of startup, before which Neovim fires no OptionSet.
+_run() {
+  cat "$root/prelude.lua" - >"$root/case.lua"
+  REPLY=$(CASE=$root/case.lua "$NVIM_TEST_BIN" --clean --headless \
+    --cmd 'autocmd VimEnter * lua vim.schedule(function() local ok, err = pcall(dofile, vim.env.CASE); if not ok then io.write(err) end; vim.cmd("qa!") end)' \
+    2>&1)
+  REPLY=$(_nvim_lf "$REPLY")
+}
+
+_case() {
+  _run
+  _assert_eq "$1" "$2" "$REPLY"
+}
+
+echo '=== text edits ==='
+
+# A Neovim that fixes this itself must not turn the suite red.
+_run <<'LUA'
+local buf = document("markdown")
+io.write((apply(edits(40), buf, "utf-8")))
+LUA
+if [[ $REPLY =~ ^[0-9]+$ ]] && ((REPLY < 5)); then
+  echo "NOTE: Neovim alone parsed $REPLY times for 40 edits; config/text-edits.lua may no longer be needed"
+fi
+
+_case "many edits do not parse, and give the same text, view, and marks" "0 true true" <<'LUA'
+local function run()
+  local buf = document("markdown")
+  vim.api.nvim_buf_set_extmark(buf, vim.api.nvim_create_namespace("test"), 20, 4, {})
+  return state(buf), apply(edits(40), buf, "utf-8"), state(buf)
+end
+local before, _, expected = run()
+setup()
+local _, count, actual = run()
+io.write(count, " ", tostring(actual == expected), " ", tostring(actual ~= before))
+LUA
+
+# Hidden fences are on screen, so showing them would scroll the window. The
+# second set of edits adds lines above it, which must move the view along.
+_case "the view stays when hidden lines are on screen" "same same" <<'LUA'
+local function run(count, text)
+  local buf = document("markdown", true)
+  vim.wo.scrolloff = 0
+  vim.fn.cursor(121, 1)
+  vim.cmd("normal! zb")
+  vim.cmd.redraw()
+  local top = vim.fn.line("w0")
+  apply(edits(count, 6, text), buf, "utf-8")
+  vim.cmd.redraw()
+  return top .. " " .. vim.fn.line("w0") .. " " .. vim.fn.line(".")
+end
+local inline, lines = run(20), run(14, "new\n\n")
+setup()
+local function compare(expected, actual)
+  return expected == actual and "same" or ("[" .. expected .. " / " .. actual .. "]")
+end
+io.write(compare(inline, run(20)), " ", compare(lines, run(14, "new\n\n")))
+LUA
+
+_case "moving down still aims for the remembered column" "12" <<'LUA'
+setup()
+local buf = document("markdown")
+vim.fn.cursor(21, 12)
+vim.cmd("normal! j")
+apply(edits(8), buf, "utf-8")
+vim.cmd("normal! j")
+io.write(vim.fn.col("."))
+LUA
+
+_case "the finished text is parsed and highlighted again" "true true" <<'LUA'
+setup()
+local buf = document("markdown")
+apply(edits(40), buf, "utf-8")
+local parser = vim.treesitter.get_parser(buf)
+parser:parse(true)
+io.write(tostring(parser:is_valid()), " ", tostring(vim.treesitter.highlighter.active[buf] ~= nil))
+LUA
+
+_case "one undo step takes all edits back" "true" <<'LUA'
+setup()
+local buf = document("markdown")
+vim.o.undolevels = vim.o.undolevels
+local before = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+apply(edits(40), buf, "utf-8")
+vim.cmd("silent undo")
+io.write(tostring(vim.deep_equal(before, vim.api.nvim_buf_get_lines(buf, 0, -1, false))))
+LUA
+
+_case "each window keeps its conceallevel, and only the control fires OptionSet" \
+  "3 2 1 0 [FocusLost]" <<'LUA'
+setup()
+local buf = document("markdown")
+local first = vim.api.nvim_get_current_win()
+vim.cmd.split()
+vim.wo.conceallevel = 3
+vim.o.eventignore = "FocusLost"
+local fired = 0
+vim.api.nvim_create_autocmd("OptionSet", { callback = function() fired = fired + 1 end })
+vim.wo.number = true
+local control = fired
+fired = 0
+apply(edits(40), buf, "utf-8")
+io.write(vim.wo.conceallevel, " ", vim.wo[first].conceallevel, " ", control, " ", fired, " [", vim.o.eventignore, "]")
+LUA
+
+_case "an error is passed on after the settings are back" "false true 2 []" <<'LUA'
+vim.lsp.util.apply_text_edits = function() error("broken edit") end
+setup()
+local buf = document("markdown")
+local _, ok, err = apply(edits(40), buf, "utf-8")
+io.write(tostring(ok), " ", tostring(err:find("broken edit") ~= nil), " ", vim.wo.conceallevel, " [", vim.o.eventignore, "]")
+LUA
+
+_case "a plugin callback that fails does not stop the edits" "true changed" <<'LUA'
+setup()
+local buf = document("markdown")
+vim.treesitter.get_parser(buf):register_cbs({
+  on_changedtree = function() error("plugin bug") end,
+}, true)
+local _, ok = apply(edits(40), buf, "utf-8")
+io.write(tostring(ok), " ", vim.api.nvim_buf_get_lines(buf, 0, 1, false)[1]:sub(1, 7))
+LUA
+
+_case "arguments of later Neovim versions reach the original" "5 kept" <<'LUA'
+local seen
+vim.lsp.util.apply_text_edits = function(...) seen = { n = select("#", ...), ... } end
+setup()
+apply(edits(1), document("markdown"), "utf-8", nil, { keep_cursor = "kept" })
+io.write(seen.n, " ", seen[5].keep_cursor)
+LUA
+
+# What the original function sees for calls the module must leave alone.
+_case "few, annotated, other-language, and unhighlighted edits pass through" \
+  "few=2 annotated=2 lua=2 plain=2 many=0" <<'LUA'
+local level
+vim.lsp.util.apply_text_edits = function() level = vim.wo.conceallevel end
+setup()
+local function seen(name, buf, count, annotations)
+  apply(edits(count), buf, "utf-8", annotations)
+  io.write(name, "=", level, name == "many" and "" or " ")
+end
+seen("few", document("markdown"), 4)
+seen("annotated", document("markdown"), 40, { id = { label = "rename", needsConfirmation = true } })
+seen("lua", document("lua"), 40)
+local buf = document("markdown")
+vim.treesitter.stop(buf)
+seen("plain", buf, 40)
+seen("many", document("markdown"), 40)
+LUA
+
+# Each edit would move every tree there is.
+_case "no syntax tree is left while edits are applied" "0" <<'LUA'
+local buf = document("markdown")
+local trees = 0
+vim.lsp.util.apply_text_edits = function()
+  vim.treesitter.get_parser(buf):for_each_tree(function() trees = trees + 1 end)
+end
+setup()
+apply(edits(40), buf, "utf-8")
+io.write(trees)
+LUA
+
+_case "a second setup does not wrap again" "true" <<'LUA'
+setup()
+local wrapped = vim.lsp.util.apply_text_edits
+setup()
+io.write(tostring(wrapped == vim.lsp.util.apply_text_edits))
+LUA
+
+_test_summary

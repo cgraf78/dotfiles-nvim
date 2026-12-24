@@ -11,3 +11,4 @@ require("config.termnav").setup()
 -- Here rather than in options.lua: overlays may set g:clipboard while Lazy
 -- imports their plugin specs, after options.lua has run.
 require("config.clipboard").setup()
+require("config.text-edits").setup()
