@@ -29,6 +29,11 @@ limits that search to the language of the document itself.
 `rainbow-strategy.lua` keeps rainbow-delimiters from coloring a file twice when it
 is opened.
 
+`private-files.lua` keeps the credential files of GitHub CLI (`~/.config/gh`) out
+of Neovim's undo, swap, backup, and ShaDa files. An editor that has opened one
+writes no ShaDa when it quits, because the text can be in a register. A token
+pasted into another file stays in that file's undo history.
+
 `speed-log.lua` records in `stdpath("state")/speed/log.jsonl` how long Neovim
 kept its user waiting at start, after a key, and when quitting, with the code
 that ran and how busy the machine was. It names code files of Neovim, its

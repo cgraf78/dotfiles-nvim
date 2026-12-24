@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+# Tests that Neovim keeps no text of GitHub CLI's credential files in its undo,
+# swap, backup, and ShaDa files (config/private-files.lua), and that it still
+# keeps those of other files.
+#
+# Every case edits a made-up token in a scratch home, then looks for it in
+# everything Neovim wrote.
+set -u
+# shellcheck source=nvim/helpers.sh
+. "${BASH_SOURCE[0]%/*}/nvim/helpers.sh"
+
+_test_managed_nvim_bin || exit 1
+NVIM_TEST_BIN=$REPLY
+_require_nvim_version "nvim-private-files-test" "$NVIM_TEST_BIN"
+
+root=$(_tmpdir)
+TEST_CONFIG=$(_nvim_repo_root)/home/.config/nvim
+export TEST_CONFIG
+unset NVIM NVIM_APPNAME NVIM_LISTEN_ADDRESS GH_CONFIG_DIR XDG_CONFIG_HOME
+
+# Our real options, then the most that LazyVim or an overlay may switch on.
+cat >"$root/init.lua" <<'LUA'
+vim.opt.rtp:prepend(vim.env.TEST_CONFIG)
+-- Neovim skips backups below /tmp, where this runs.
+vim.o.backupskip = ""
+dofile(vim.env.TEST_CONFIG .. "/lua/config/options.lua")
+if vim.env.WITHOUT then vim.api.nvim_del_augroup_by_name("private_files") vim.o.backupskip = "" end
+vim.o.clipboard = ""
+vim.o.undofile, vim.o.swapfile, vim.o.updatecount = true, true, 1
+vim.o.backup, vim.o.writebackup = true, true
+local state = vim.fn.stdpath("state")
+vim.fn.mkdir(state .. "/backup", "p")
+vim.o.backupdir = state .. "/backup"
+-- What is in the swap file while the editor runs.
+vim.api.nvim_create_autocmd("VimLeavePre", {
+  callback = function()
+    vim.cmd("silent! preserve")
+    for _, file in ipairs(vim.fn.glob(state .. "/swap/*", true, true)) do
+      vim.uv.fs_copyfile(file, state .. "/swap-copy-" .. vim.fs.basename(file))
+    end
+  end,
+})
+LUA
+
+# _edit NAME [VAR=VALUE...] -- NVIM_ARGUMENT...: run an editor in a new home;
+# REPLY says which kinds of its files hold the text "gho_old" or "gho_new".
+_edit() {
+  local home=$root/$1 vars=() file kinds=''
+  shift
+  while [[ $1 != -- ]]; do
+    vars+=("$1")
+    shift
+  done
+  shift
+  mkdir -p "$home/.config/gh" "$home/work"
+  printf 'gho_old_token\n' | tee "$home/.config/gh/github-pat" >"$home/work/notes.txt"
+  ln -s "$home/.config/gh" "$home/work/dir"
+  ln -s "$home/.config/gh/github-pat" "$home/work/file"
+  (cd "$home/work" && env HOME="$home" XDG_STATE_HOME="$home/state" \
+    XDG_CACHE_HOME="$home/cache" XDG_DATA_HOME="$home/data" \
+    NVIM_LOG_FILE="$home/nvim.log" ${vars[@]+"${vars[@]}"} \
+    "$NVIM_TEST_BIN" --headless -u "$root/init.lua" "$@" -c 'wqa!') >"$home/out" 2>&1 ||
+    kinds="failed: $(<"$home/out") "
+  for file in undo swap-copy backup shada; do
+    LC_ALL=C grep -aqE 'gho_(old|new)' "$home/state/nvim/$file"* \
+      "$home/state/nvim/$file"/* 2>/dev/null && kinds+="$file "
+  done
+  REPLY=${kinds% }
+}
+
+# Replace the line, as `cc` does by hand: the old token goes to a register.
+change=(-c 'exe "normal! ggccgho_new_token\<Esc>"')
+
+_edit unguarded WITHOUT=1 -- "$root/unguarded/.config/gh/github-pat" "${change[@]}"
+_assert_eq "private files: without the guard every kind of file keeps the token" \
+  "undo swap-copy backup shada" "$REPLY"
+
+_edit argument -- "$root/argument/.config/gh/github-pat" "${change[@]}"
+_assert_eq "private files: a changed token leaves nothing behind" "" "$REPLY"
+_assert_eq "private files: the token itself is saved" gho_new_token \
+  "$(<"$root/argument/.config/gh/github-pat")"
+
+_edit dir -- dir/github-pat "${change[@]}"
+_assert_eq "private files: nor through a link to the directory" "" "$REPLY"
+
+_edit file -- file "${change[@]}"
+_assert_eq "private files: nor through a link to the file" "" "$REPLY"
+
+_edit second -- notes2.txt -c 'edit ../.config/gh/github-pat' "${change[@]}"
+_assert_eq "private files: nor as the second file, by a relative path" "" "$REPLY"
+
+mkdir -p "$root/outward/.config/gh" "$root/outward/dots"
+printf 'gho_old_token\n' >"$root/outward/dots/hosts.yml"
+ln -s ../../dots/hosts.yml "$root/outward/.config/gh/hosts.yml"
+_edit outward -- ../.config/gh/hosts.yml "${change[@]}"
+_assert_eq "private files: nor from a link in the directory to a file elsewhere" "" "$REPLY"
+
+mkdir "$root/real-home"
+ln -s "$root/real-home" "$root/linked-home"
+_edit linked-home -- "$root/real-home/.config/gh/new" "${change[@]}" -c 'normal! yy' -c 'qa!'
+_assert_eq "private files: nor in a linked home, by its real name" "" "$REPLY"
+
+_edit missing -- dir/sub/new "${change[@]}" -c 'normal! yy' -c 'qa!'
+_assert_eq "private files: nor in a missing directory behind a link" "" "$REPLY"
+
+mkdir -p "$root/dangling/work"
+ln -s ../.config/gh/later "$root/dangling/work/later"
+_edit dangling -- later "${change[@]}" -c 'normal! yy'
+_assert_eq "private files: nor through a link to a file that does not exist yet" "" "$REPLY"
+
+mkdir -p "$root/loop/work"
+ln -s loop "$root/loop/work/loop"
+_edit loop -- loop -c 'qa!'
+_assert_eq "private files: a link that names itself does no harm" "" "$REPLY"
+
+_edit new -- "$root/new/.config/gh/new-file" "${change[@]}" -c 'normal! yy'
+_assert_eq "private files: nor from a new file" "" "$REPLY"
+
+_edit unsaved -- "$root/unsaved/.config/gh/new-file" "${change[@]}" -c 'normal! yy' -c 'qa!'
+_assert_eq "private files: nor from a new file that is never saved" "" "$REPLY"
+
+# Each of these reaches the token by another way, and only a register keeps it.
+_way() {
+  local text=$1
+  shift
+  _edit "way$((++ways))" -- "$@" -c 'qa!'
+  _assert_eq "private files: nor from $text" "" "$REPLY"
+}
+ways=0
+typed=(-c 'call setline(1, ["gho_new_token", "more"])')
+_way "a file that was only read" ../.config/gh/github-pat -c 'normal! yy'
+_way "a buffer that takes such a name" -c 'file ../.config/gh/new' "${typed[@]}" -c 'normal! yy'
+_way "a buffer written there" "${typed[@]}" -c 'write ../.config/gh/new' -c 'normal! yy'
+_way "a named buffer written there" notes2.txt "${typed[@]}" \
+  -c 'set noundofile noswapfile' -c 'write! ../.config/gh/new' -c 'normal! yy'
+_way "a line written there" "${typed[@]}" -c '1write! ../.config/gh/new' -c 'normal! yy'
+_way "a line appended there" "${typed[@]}" -c '1write! >> ../.config/gh/github-pat' -c 'normal! yy'
+
+_edit saveas -- -c 'call setline(1, "gho_old_token")' \
+  -c 'saveas ../.config/gh/other' "${change[@]}"
+_assert_eq "private files: nor from a buffer saved there" "" "$REPLY"
+
+_edit read -- notes3.txt -c 'read ../.config/gh/github-pat' \
+  -c 'normal! dd'
+_assert_eq "private files: nor from another file that read the token in and out" "" "$REPLY"
+
+mkdir -p "$root/own dir,x"
+printf 'gho_old_token\n' >"$root/own dir,x/github-pat"
+_edit own GH_CONFIG_DIR="$root/own dir,x" -- "$root/own dir,x/github-pat" "${change[@]}"
+_assert_eq "private files: nor in a directory of GH_CONFIG_DIR" "" "$REPLY"
+
+mkdir -p "$root/xdg/gh"
+printf 'gho_old_token\n' >"$root/xdg/gh/hosts.yml"
+_edit config XDG_CONFIG_HOME="$root/xdg" -- "$root/xdg/gh/hosts.yml" "${change[@]}"
+_assert_eq "private files: nor below XDG_CONFIG_HOME" "" "$REPLY"
+
+_edit moved GH_CONFIG_DIR=/elsewhere XDG_CONFIG_HOME=/elsewhere -- \
+  "$root/moved/.config/gh/github-pat" "${change[@]}"
+_assert_eq "private files: nor in the default directory when a setting moves gh's files" "" "$REPLY"
+
+_edit other -- notes.txt "${change[@]}"
+_assert_eq "private files: other files keep their undo, swap, backup, and ShaDa data" \
+  "undo swap-copy backup shada" "$REPLY"
+
+mkdir -p "$root/similar/.config/gh-notes"
+printf 'gho_old_token\n' >"$root/similar/.config/gh-notes/a.txt"
+_edit similar -- "$root/similar/.config/gh-notes/a.txt" "${change[@]}"
+_assert_eq "private files: so do files of a directory with a similar name" \
+  "undo swap-copy backup shada" "$REPLY"
+
+_test_summary

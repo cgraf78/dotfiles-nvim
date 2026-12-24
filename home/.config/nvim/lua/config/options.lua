@@ -32,6 +32,8 @@ vim.o.guicursor =
 vim.opt.backup = false
 vim.opt.writebackup = false
 vim.opt.swapfile = false
+-- Here rather than in autocmds.lua, which can load after the first file.
+require("config.private-files").setup()
 
 -- These providers are only needed for old-style remote plugins and direct
 -- `:python3`/`:ruby`/`:perl` host commands. Current plugins use Lua, LSPs, or
