@@ -23,6 +23,8 @@ cat >"$root/prelude.lua" <<'LUA'
 vim.opt.rtp:prepend(vim.env.TEST_CONFIG)
 vim.o.lines, vim.o.columns = 45, 100
 vim.o.showmode = false
+-- After this time, Neovim gives up on a search and never says that it ended.
+vim.o.redrawtime = 10000
 -- The highlighter keeps the callbacks it registers in a private place, so note
 -- them on the way in.
 local callbacks
@@ -102,6 +104,16 @@ function _G.hidden_now(buf)
     if mark[4].conceal_lines then rows[#rows + 1] = mark[2] end
   end
   return rows
+end
+
+-- Repeat `step` until Neovim has finished its search in the background.
+function _G.while_searching(buf, step)
+  local limit = vim.uv.hrtime() + 20e9
+  repeat
+    step()
+    vim.wait(1)
+    assert(vim.uv.hrtime() < limit, "the search never ended")
+  until not highlighter.active[buf].parsing
 end
 
 function _G.settle(buf)
@@ -201,8 +213,12 @@ io.write(check(rows), " ", check(vim.fn.reverse(vim.deepcopy(rows))), " ", check
 LUA
 
 # Drawing marks hidden lines too, from what the highlighter has at that time. So
-# compare what is hidden while Neovim searches, and after that, without asking.
-_case "after any edit, no line is hidden that Neovim alone would show" "background ok" <<'LUA'
+# look at what is hidden while Neovim searches, and after that, without asking.
+#
+# Compare it with what Neovim finds in the finished document from a clean state,
+# not with a second run without the module: on a slow machine, Neovim alone draws
+# with old trees after an edit, and can then keep ordinary lines hidden.
+_case "after any edit, exactly the lines are hidden that Neovim finds from a clean state" "background ok" <<'LUA'
 local lines = large()
 local set = vim.api.nvim_buf_set_lines
 local edits = {
@@ -216,36 +232,54 @@ local edits = {
   undo = function(b) set(b, 0, 2, false, {}); vim.cmd("redraw"); vim.cmd("silent undo") end,
   typing = function() vim.api.nvim_feedkeys(vim.keycode("ggOnew<Esc>jddP"), "tx", false) end,
 }
-local function run()
-  local result, waited = {}, false
-  for name, edit in vim.spairs(edits) do
-    local buf = open(lines)
-    settle(buf)
-    vim.bo.undolevels = vim.bo.undolevels
-    edit(buf)
-    local during = {}
-    repeat
-      vim.cmd("redraw")
-      waited = waited or highlighter.active[buf].parsing
-      for _, row in ipairs(hidden_now(buf)) do during[row] = true end
-      vim.wait(1)
-    until not highlighter.active[buf].parsing
-    settle(buf)
-    result[name] = { during = during, after = hidden_now(buf) }
-  end
-  return result, waited
-end
-local expected = run()
 setup()
-local actual, waited = run()
-local wrong = {}
-for name, result in vim.spairs(actual) do
-  local allowed = {}
-  for _, row in ipairs(expected[name].after) do allowed[row] = true end
-  for row in pairs(result.during) do
-    if not allowed[row] then wrong[#wrong + 1] = name .. " hides line " .. row end
+local wrong, waited = {}, false
+for name, edit in vim.spairs(edits) do
+  local buf = open(lines)
+  settle(buf)
+  vim.bo.undolevels = vim.bo.undolevels
+  edit(buf)
+  local seen = {}
+  local function look()
+    local now = {}
+    for _, row in ipairs(hidden_now(buf)) do
+      now[row], seen[row] = true, true
+    end
+    return now
   end
-  if not vim.deep_equal(expected[name].after, result.after) then wrong[#wrong + 1] = name .. " differs after" end
+  while_searching(buf, function()
+    vim.cmd("redraw")
+    waited = waited or highlighter.active[buf].parsing
+    look()
+  end)
+  settle(buf)
+  local after = look()
+  local first, last = vim.fn.line("w0") - 1, vim.fn.line("w$") - 1
+
+  -- Asking about every line takes seconds, so ask about those near the screen and
+  -- those seen hidden. This replaces the marks, so it comes last.
+  local rows = vim.fn.range(first, first + 2 * vim.o.lines)
+  vim.list_extend(rows, vim.tbl_keys(seen))
+  local right, fences = {}, 0
+  for _, mark in ipairs(hidden(neovim, buf, rows)) do
+    right[mark[1]] = true
+  end
+  -- With the right marks, the window must end on the same line as before.
+  vim.cmd("redraw!")
+  local right_last = vim.fn.line("w$") - 1
+  if last ~= right_last then
+    wrong[#wrong + 1] = ("%s ends on line %d, not %d"):format(name, last, right_last)
+  end
+  for row in vim.spairs(seen) do
+    if not right[row] then wrong[#wrong + 1] = name .. " hides line " .. row end
+  end
+  for row in vim.spairs(right) do
+    if row >= first and row <= last then
+      fences = fences + 1
+      if not after[row] then wrong[#wrong + 1] = name .. " shows line " .. row end
+    end
+  end
+  assert(fences > 0, name .. ": no fence on the screen")
 end
 io.write(waited and "background " or "never in the background ", #wrong == 0 and "ok" or table.concat(wrong, ", "))
 LUA
@@ -265,10 +299,7 @@ vim.cmd("redraw")
 assert(highlighter.active[buf].parsing, "no search in the background")
 set(buf, -1, -1, false, { ("a"):rep(2000) })
 set(buf, 0, 0, false, { "second" })
-repeat
-  vim.cmd("redraw!")
-  vim.wait(1)
-until not highlighter.active[buf].parsing
+while_searching(buf, function() vim.cmd("redraw!") end)
 settle(buf)
 local text, fences = 0, 0
 for _, row in ipairs(hidden_now(buf)) do
