@@ -17,9 +17,10 @@ scheduled update; it runs in a bare Neovim, not as a module.
 `lazy-update.lua` updates the plugins for the scheduled update and makes Neovim
 exit with an error when one could not be updated.
 
-`text-edits.lua` keeps formatting a large Markdown document fast. It wraps
+`text-edits.lua` keeps formatting a large document fast. It wraps
 `vim.lsp.util.apply_text_edits`, which formatters and language servers both
-use, so that the document is parsed once after all edits and not once per edit.
+use, so that Neovim does not go through all diagnostics after each edit, and
+parses a Markdown document once after all edits.
 
 LazyVim loads `options.lua`, `autocmds.lua`, and `keymaps.lua` by convention.
 Keep this lower-profile directory independent of LSP, Mason, debugger,

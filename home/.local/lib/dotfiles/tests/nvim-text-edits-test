@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Tests that many text edits reach a Markdown buffer without parsing it again
-# for each one (config/text-edits.lua), and that nothing else about applying
-# edits changes.
+# Tests that many text edits reach a buffer without parsing it or reading its
+# diagnostics again for each one (config/text-edits.lua), and that nothing else
+# about applying edits changes.
 #
-# The suite counts parses instead of measuring time, and compares every result
+# The suite counts that work instead of measuring time, and compares every result
 # with Neovim's own function. It needs only the Markdown parser that Neovim
 # bundles.
 set -u
@@ -254,6 +254,155 @@ end
 setup()
 apply(edits(40), buf, "utf-8")
 io.write(trees)
+LUA
+
+# Diagnostics in a plain Lua buffer, on every sixth line.
+cat >>"$root/prelude.lua" <<'LUA'
+local namespace = vim.api.nvim_create_namespace("linter")
+
+function _G.with_diagnostics()
+  local buf = document("lua")
+  local list = {}
+  for i = 1, 10 do
+    list[i] = { lnum = 6 * i, col = 0, end_col = 4, message = "finding " .. i }
+  end
+  vim.diagnostic.config({ virtual_text = true, virtual_lines = true, underline = true, signs = true })
+  vim.diagnostic.set(namespace, buf, list)
+  return buf
+end
+
+-- Where every mark of a diagnostic is, by namespace.
+function _G.shown(buf)
+  local places = {}
+  for name, id in pairs(vim.api.nvim_get_namespaces()) do
+    if name:find("diagnostic", 1, true) then
+      places[name] = vim.tbl_map(function(mark)
+        return { mark[2], mark[3] }
+      end, vim.api.nvim_buf_get_extmarks(buf, id, 0, -1, {}))
+    end
+  end
+  return places
+end
+
+-- Neovim up to 0.13.0 passes an option that nvim_buf_set_extmark refuses, so it
+-- never really puts a mark back. Make it work, to see which marks it tries.
+function _G.repair_put_back()
+  local set = vim.api.nvim_buf_set_extmark
+  vim.api.nvim_buf_set_extmark = function(buf, id, line, col, opts)
+    opts = vim.tbl_extend("force", {}, opts)
+    opts.ns_id = nil
+    return set(buf, id, line, col, opts)
+  end
+end
+
+-- How often Neovim reads all marks of a buffer while `edit` runs.
+function _G.reads(edit)
+  local count, get = 0, vim.api.nvim_buf_get_extmarks
+  vim.api.nvim_buf_get_extmarks = function(...)
+    count = count + 1
+    return get(...)
+  end
+  edit()
+  vim.api.nvim_buf_get_extmarks = get
+  return count
+end
+LUA
+
+_run <<'LUA'
+local buf = with_diagnostics()
+io.write(reads(function() apply(edits(40), buf, "utf-8") end))
+LUA
+if [[ $REPLY =~ ^[0-9]+$ ]] && ((REPLY < 5)); then
+  echo "NOTE: Neovim alone read diagnostic marks $REPLY times for 40 edits"
+fi
+
+_case "many edits do not read the diagnostics again, in any language" "0" <<'LUA'
+setup()
+local buf = with_diagnostics()
+io.write(reads(function() apply(edits(40), buf, "utf-8") end))
+LUA
+
+# Added lines, added words, replaced lines, and joined lines.
+_case "diagnostics end up where Neovim alone puts them" "same same same same moved" <<'LUA'
+local function change(rows, text)
+  local list = edits(40, 2, text)
+  for _, edit in ipairs(list) do
+    edit.range["end"] = { line = edit.range.start.line + rows, character = 0 }
+  end
+  return list
+end
+local kinds = { { 0, "new\n" }, { 0, "word " }, { 1, "other line\n" }, { 2, "" } }
+local function run(kind)
+  local buf = with_diagnostics()
+  apply(change(unpack(kind)), buf, "utf-8")
+  return shown(buf)
+end
+local expected = vim.tbl_map(run, kinds)
+setup()
+for i, kind in ipairs(kinds) do
+  local actual = run(kind)
+  io.write(vim.deep_equal(expected[i], actual) and "same " or vim.inspect({ kind, expected[i], actual }))
+end
+io.write(vim.deep_equal(expected[1], shown(with_diagnostics())) and "unmoved" or "moved")
+LUA
+
+# Neovim's own handling must be back for the next change by hand.
+_case "a later edit puts removed marks back as before" "same" <<'LUA'
+repair_put_back()
+local function run()
+  local buf = with_diagnostics()
+  apply(edits(40), buf, "utf-8")
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, vim.api.nvim_buf_get_lines(buf, 0, -1, false))
+  return shown(buf)
+end
+local expected = run()
+setup()
+local actual = run()
+io.write(vim.deep_equal(expected, actual) and "same" or vim.inspect({ expected, actual }))
+LUA
+
+_case "Neovim's handling of diagnostics is back after an error" "false true" <<'LUA'
+local buf
+local function read()
+  return reads(function() vim.api.nvim_buf_set_text(buf, 0, 0, 0, 0, { "word " }) end)
+end
+buf = with_diagnostics()
+local expected = read()
+vim.lsp.util.apply_text_edits = function() error("broken edit") end
+setup()
+local _, ok = apply(edits(40), buf, "utf-8")
+io.write(tostring(ok), " ", tostring(read() == expected))
+LUA
+
+_case "diagnostics shown during the edits stay" "same" <<'LUA'
+repair_put_back()
+local original = vim.lsp.util.apply_text_edits
+local function run()
+  local buf = with_diagnostics()
+  vim.lsp.util.apply_text_edits(edits(40), buf, "utf-8")
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, vim.api.nvim_buf_get_lines(buf, 0, -1, false))
+  return shown(buf)
+end
+vim.lsp.util.apply_text_edits = function(list, buf, ...)
+  original(list, buf, ...)
+  vim.diagnostic.set(vim.api.nvim_create_namespace("linter"), buf, {
+    { lnum = 3, col = 0, message = "new finding" },
+  })
+end
+local expected = run()
+setup()
+local actual = run()
+io.write(vim.deep_equal(expected, actual) and "same" or vim.inspect({ expected, actual }))
+LUA
+
+_case "display handlers that a plugin replaced do no harm" "true changed" <<'LUA'
+setup()
+local buf = with_diagnostics()
+vim.diagnostic.handlers.virtual_text = { show = function() end }
+vim.diagnostic.handlers.underline = nil
+vim.diagnostic.handlers.virtual_lines = { hide = print }
+local _, ok = apply(edits(40), buf, "utf-8")
+io.write(tostring(ok), " ", vim.api.nvim_buf_get_lines(buf, 0, 1, false)[1]:sub(1, 7))
 LUA
 
 _case "a second setup does not wrap again" "true" <<'LUA'

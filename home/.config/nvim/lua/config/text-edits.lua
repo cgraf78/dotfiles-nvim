@@ -1,8 +1,16 @@
--- Applies many text edits to a Markdown buffer without freezing Neovim.
+-- Applies many text edits to a buffer without freezing Neovim.
 --
 -- Formatting on save changes a document through one
--- `vim.lsp.util.apply_text_edits` call with one edit per changed spot. Two
--- costs of Neovim's Markdown highlighting then repeat for every edit:
+-- `vim.lsp.util.apply_text_edits` call with one edit per changed spot. Some
+-- work of Neovim then repeats for every edit, though nothing is drawn between
+-- them.
+--
+-- In any buffer, Neovim reads the marks of all shown diagnostics again and tries
+-- to put back those that the edit removed. 900 edits with 900 lint findings took three
+-- seconds. Set the list of marks to put back aside until the edits are done.
+-- The marks themselves stay and move with the text.
+--
+-- In a Markdown buffer, two costs of the highlighting repeat:
 --
 -- - With 'conceallevel' at 2 or more, Neovim asks the highlighter whether the
 --   changed line is hidden, and the highlighter first parses the document
@@ -10,11 +18,10 @@
 -- - Every paragraph is a syntax tree of its own, and each edit moves them all.
 --
 -- Both grow with the document as well, so `:wq` on a 230 KB document with 330
--- unaligned tables took half a minute. Nothing is drawn between the edits, so
--- none of that work is needed: show hidden lines and drop the trees first, and
--- let the next redraw parse the finished text once.
+-- unaligned tables took half a minute. Show hidden lines and drop the trees
+-- first, and let the next redraw parse the finished text once.
 --
--- The first cost is https://github.com/neovim/neovim/issues/39699.
+-- The cost of hidden lines is https://github.com/neovim/neovim/issues/39699.
 
 local M = {}
 
@@ -74,14 +81,59 @@ local function show_lines(win, buf)
   end
 end
 
-local function with_lines_shown(buf, apply)
-  local restores = {}
-  for _, win in ipairs(vim.fn.win_findbuf(buf)) do
-    restores[#restores + 1] = show_lines(win, buf)
+-- Find a table that a function refers to by a name, itself or through the
+-- functions it calls.
+local function find_upvalue(fn, name, depth)
+  for i = 1, debug.getinfo(fn, "u").nups do
+    local upvalue, value = debug.getupvalue(fn, i)
+    if upvalue == name and type(value) == "table" then
+      return value
+    end
+    local found = depth > 1 and type(value) == "function" and find_upvalue(value, name, depth - 1)
+    if found then
+      return found
+    end
+  end
+  return nil
+end
+
+-- Neovim's list of diagnostic marks to put back, by buffer and namespace. It is
+-- private, but the built-in functions that hide diagnostics empty it. Without
+-- it, edits are only slower.
+local function saved_marks()
+  -- Neovim 0.13 has the functions themselves in `_handlers`.
+  local handlers = rawget(vim.diagnostic, "_handlers") or vim.diagnostic.handlers
+  for _, name in ipairs({ "virtual_text", "underline", "virtual_lines" }) do
+    local hide = type(handlers[name]) == "table" and handlers[name].hide
+    local found = type(hide) == "function" and find_upvalue(hide, "diagnostic_cache_extmarks", 2)
+    if found then
+      return found
+    end
+  end
+  return nil
+end
+
+-- Set the marks to put back in a buffer aside, and return a function that
+-- undoes it.
+local function set_marks_aside(buf)
+  local saved = saved_marks()
+  local marks = saved and rawget(saved, buf)
+  if not marks then
+    return function() end
   end
 
-  local ok, err = pcall(apply)
+  saved[buf] = {}
+  return function()
+    if vim.api.nvim_buf_is_valid(buf) then
+      -- Keep what was shown anew in the meantime.
+      saved[buf] = vim.tbl_extend("force", marks, rawget(saved, buf) or {})
+    end
+  end
+end
 
+-- Run `apply`, then every function in `restores`, even if `apply` fails.
+local function run_and_restore(apply, restores)
+  local ok, err = pcall(apply)
   for _, restore in ipairs(restores) do
     restore()
   end
@@ -105,15 +157,23 @@ function M.apply(text_edits, bufnr, position_encoding, change_annotations, ...)
 
   -- Annotated edits may ask for confirmation, which draws the screen.
   local annotated = change_annotations and next(change_annotations) ~= nil
-  local parser = not annotated and #text_edits >= min_edits and markdown_parser(bufnr)
-  if not parser then
+  if annotated or #text_edits < min_edits then
     return apply()
   end
 
-  -- This runs the callbacks of plugins. A broken one must not stop the edits,
-  -- and with trees left over they are only slower.
-  pcall(parser.invalidate, parser, true)
-  with_lines_shown(bufnr, apply)
+  local restores = {}
+  local parser = markdown_parser(bufnr)
+  if parser then
+    -- This runs the callbacks of plugins. A broken one must not stop the edits,
+    -- and with trees left over they are only slower.
+    pcall(parser.invalidate, parser, true)
+    for _, win in ipairs(vim.fn.win_findbuf(bufnr)) do
+      restores[#restores + 1] = show_lines(win, bufnr)
+    end
+  end
+  -- Last, because an error above would leave them aside.
+  restores[#restores + 1] = set_marks_aside(bufnr)
+  run_and_restore(apply, restores)
 end
 
 function M.setup()
