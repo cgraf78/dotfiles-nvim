@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -u
-. "${BASH_SOURCE[0]%/*}/nvim/helpers.sh"
+. "${BASH_SOURCE[0]%/*}/nvim/helpers.sh" || exit 1
 . "${BASH_SOURCE[0]%/*}/nvim/load-merge-api.sh"
 api_home=$(_tmpdir)/api-home
 NVIM_TEST_PUBLIC_HOOK_API_LOG=$(_tmpdir)/public-hook-api.log

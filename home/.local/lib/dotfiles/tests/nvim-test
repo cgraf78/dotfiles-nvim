@@ -10,7 +10,7 @@ set -o pipefail
 export NO_COLOR=1
 
 # shellcheck source=nvim/helpers.sh
-. "${BASH_SOURCE[0]%/*}/nvim/helpers.sh"
+. "${BASH_SOURCE[0]%/*}/nvim/helpers.sh" || exit 1
 
 _require_compatible_libc "nvim-test"
 _test_use_host_runtime_dirs || exit 1

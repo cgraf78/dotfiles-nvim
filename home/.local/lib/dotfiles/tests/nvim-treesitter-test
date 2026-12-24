@@ -9,7 +9,7 @@
 # the part of a query written for a newer parser.
 set -u
 # shellcheck source=nvim/helpers.sh
-. "${BASH_SOURCE[0]%/*}/nvim/helpers.sh"
+. "${BASH_SOURCE[0]%/*}/nvim/helpers.sh" || exit 1
 # shellcheck source=nvim/load-merge-api.sh
 . "${BASH_SOURCE[0]%/*}/nvim/load-merge-api.sh"
 

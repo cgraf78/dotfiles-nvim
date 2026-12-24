@@ -12,7 +12,7 @@ set -eo pipefail
 export NO_COLOR=1
 
 # shellcheck source=nvim/helpers.sh
-. "${BASH_SOURCE[0]%/*}/nvim/helpers.sh"
+. "${BASH_SOURCE[0]%/*}/nvim/helpers.sh" || exit 1
 
 _require_compatible_libc "nvim-keymaps-test"
 _test_managed_nvim_bin || exit 1

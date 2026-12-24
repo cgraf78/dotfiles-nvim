@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -u
-. "${BASH_SOURCE[0]%/*}/nvim/helpers.sh"
+. "${BASH_SOURCE[0]%/*}/nvim/helpers.sh" || exit 1
 . "${BASH_SOURCE[0]%/*}/nvim/static.sh"
 
 _seed_runtime_fixture() (

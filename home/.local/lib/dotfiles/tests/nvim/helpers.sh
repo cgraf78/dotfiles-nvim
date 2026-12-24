@@ -591,6 +591,16 @@ _assert_file_content() {
 # Temp directory management
 # ---------------------------------------------------------------------------
 
+# Suites find their neighbors through BASH_SOURCE. One that was started by a
+# relative path would look for them in the start directory below, so start it
+# again by its absolute path, with the options that `bash -x` or `bash -e` set.
+# Bash names no function while the suite itself loads this file.
+if [[ "$0" == */* && "$0" != /* && -z "${FUNCNAME[*]-}" &&
+  "${BASH_SOURCE[1]:-}" == "$0" && -f "$PWD/$0" ]]; then
+  _dot_test_options=${-//[!ex]/}
+  exec "$BASH" ${_dot_test_options:+"-$_dot_test_options"} "$PWD/$0" "$@"
+fi
+
 _DOT_TEST_TMP_ROOT=$(mktemp -d) || {
   echo "failed to create test temp root" >&2
   exit 1
@@ -600,6 +610,20 @@ if [[ -z "$_DOT_TEST_TMP_ROOT" || ! -d "$_DOT_TEST_TMP_ROOT" ]]; then
   exit 1
 fi
 CLEANUP_DIRS+=("$_DOT_TEST_TMP_ROOT")
+
+# An empty fixture path (`cd "$repo"`, `git -C "$repo"`) means the current
+# directory. Were that a checkout, a fixture's `git config` or `git worktree`
+# would change it. So every suite starts in an empty directory that is no
+# repository. Git searches neither the temporary root nor what is above it,
+# where TMPDIR can lie inside a repository. A suite must name a checkout to
+# reach it.
+if ! mkdir "$_DOT_TEST_TMP_ROOT/start" || ! cd "$_DOT_TEST_TMP_ROOT/start"; then
+  echo "failed to enter the test start directory" >&2
+  exit 1
+fi
+unset OLDPWD
+export GIT_CEILING_DIRECTORIES="$_DOT_TEST_TMP_ROOT:${_DOT_TEST_TMP_ROOT%/*}"
+DOT_TEST_ENV_CLEAN+=("GIT_CEILING_DIRECTORIES=$GIT_CEILING_DIRECTORIES")
 
 _tmpdir() {
   local d
