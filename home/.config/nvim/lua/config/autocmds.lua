@@ -12,3 +12,4 @@ require("config.termnav").setup()
 -- imports their plugin specs, after options.lua has run.
 require("config.clipboard").setup()
 require("config.text-edits").setup()
+require("config.hidden-lines").setup()

@@ -1,0 +1,386 @@
+#!/usr/bin/env bash
+# Tests that Neovim finds the hidden lines of a Markdown document without
+# searching it for embedded languages (config/hidden-lines.lua), and that the
+# same lines are hidden as without it.
+#
+# The suite counts searches instead of measuring time. It needs only the
+# Markdown parser that Neovim bundles.
+set -u
+# shellcheck source=nvim/helpers.sh
+. "${BASH_SOURCE[0]%/*}/nvim/helpers.sh"
+
+_test_managed_nvim_bin || exit 1
+NVIM_TEST_BIN=$REPLY
+_require_nvim_version "nvim-hidden-lines-test" "$NVIM_TEST_BIN"
+
+root=$(_tmpdir)
+export XDG_STATE_HOME=$root/state XDG_CACHE_HOME=$root/cache XDG_DATA_HOME=$root/data
+export NVIM_LOG_FILE=$root/nvim.log
+TEST_CONFIG=$(_nvim_repo_root)/home/.config/nvim
+export TEST_CONFIG
+
+cat >"$root/prelude.lua" <<'LUA'
+vim.opt.rtp:prepend(vim.env.TEST_CONFIG)
+vim.o.lines, vim.o.columns = 45, 100
+vim.o.showmode = false
+-- The highlighter keeps the callbacks it registers in a private place, so note
+-- them on the way in.
+local callbacks
+local register = vim.api.nvim_set_decoration_provider
+vim.api.nvim_set_decoration_provider = function(id, new)
+  callbacks = new
+  return register(id, new)
+end
+local highlighter = vim.treesitter.highlighter
+_G.namespace = vim.api.nvim_get_namespaces()["nvim.treesitter.highlighter"]
+_G.neovim = callbacks._on_conceal_line
+
+function _G.setup()
+  require("config.hidden-lines").setup()
+  return callbacks._on_conceal_line
+end
+
+function _G.open(lines)
+  vim.cmd("silent only")
+  vim.api.nvim_win_set_buf(0, vim.api.nvim_create_buf(true, false))
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, lines)
+  vim.treesitter.start(0, "markdown")
+  vim.treesitter.get_parser(0, "markdown"):parse(true)
+  vim.wo.conceallevel = 2
+  return vim.api.nvim_get_current_buf()
+end
+
+-- Fences of several kinds.
+function _G.document()
+  local lines = {}
+  for i = 1, 25 do
+    vim.list_extend(lines, {
+      "# Section " .. i, "", "text `code` *more*", "",
+      "```sh", "echo " .. i, "```", "",
+      "- item", "", "  ```lua", "  local x = " .. i, "  ```", "",
+      "> ~~~", "> quoted", "> ~~~", "",
+      "| a | b |", "|---|---|", "| 1 | 2 |", "",
+      "<div>", "", "text", "", "</div>", "",
+    })
+  end
+  vim.list_extend(lines, { "```", "never closed" })
+  return lines
+end
+
+-- The marks that hide lines after asking about `rows`, from a clean state.
+function _G.hidden(callback, buf, rows)
+  vim.api.nvim_buf_clear_namespace(buf, namespace, 0, -1)
+  highlighter.active[buf]._conceal_checked = {}
+  for _, row in ipairs(rows) do
+    callback("conceal_line", vim.api.nvim_get_current_win(), buf, row)
+  end
+  return vim.tbl_map(function(mark)
+    return { mark[2], mark[4].end_row, mark[4].conceal_lines }
+  end, vim.api.nvim_buf_get_extmarks(buf, namespace, 0, -1, { details = true }))
+end
+
+function _G.all_rows(buf)
+  return vim.fn.range(0, vim.api.nvim_buf_line_count(buf) - 1)
+end
+
+-- A document that takes Neovim more than one step to search.
+function _G.large()
+  local lines = {}
+  for i = 1, 500 do
+    vim.list_extend(lines, {
+      "- item `a" .. i .. "`", "- second", "", "| a | b |", "|---|---|", "| 1 | 2 |", "",
+      "```lua", "local x = " .. i, "```", "",
+    })
+  end
+  return lines
+end
+
+-- The lines that are hidden now, without asking.
+function _G.hidden_now(buf)
+  local rows = {}
+  for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(buf, namespace, 0, -1, { details = true })) do
+    if mark[4].conceal_lines then rows[#rows + 1] = mark[2] end
+  end
+  return rows
+end
+
+function _G.settle(buf)
+  for _ = 1, 4 do
+    vim.cmd("redraw")
+    assert(vim.wait(10000, function() return not highlighter.active[buf].parsing end, 1), "never settled")
+  end
+end
+LUA
+
+# Run one Lua case after the prelude; REPLY is what it prints.
+_run() {
+  cat "$root/prelude.lua" - >"$root/case.lua"
+  REPLY=$(CASE=$root/case.lua "$NVIM_TEST_BIN" --clean --headless \
+    --cmd 'autocmd VimEnter * lua vim.schedule(function() local ok, err = pcall(dofile, vim.env.CASE); if not ok then io.write(err) end; vim.cmd("qa!") end)' \
+    2>&1)
+  REPLY=$(_nvim_lf "$REPLY")
+}
+
+_case() {
+  _run
+  _assert_eq "$1" "$2" "$REPLY"
+}
+
+echo '=== hidden lines ==='
+
+if ! "$NVIM_TEST_BIN" --clean --headless \
+  -c 'lua vim.cmd(pcall(vim.treesitter.language.add, "markdown") and vim.treesitter.language.add("markdown") and "qa!" or "cq")' \
+  >/dev/null 2>&1; then
+  echo "SKIP: nvim-hidden-lines-test (this Neovim bundles no Markdown parser)"
+  exit 0
+fi
+
+_run <<'LUA'
+io.write(tostring(neovim ~= nil and setup() ~= neovim))
+LUA
+if [[ $REPLY == false ]]; then
+  echo "NOTE: this Neovim finds hidden lines in another way, so config/hidden-lines.lua does nothing"
+  _case "Neovim's own way stays in place" "true" <<'LUA'
+local before = callbacks
+setup()
+io.write(tostring(callbacks == before))
+LUA
+  _test_summary
+fi
+_assert_eq "the module's way is in place" "true" "$REPLY"
+
+_case "a change does not search for embedded languages before it shows" "own=true mine=0 trees=0 read=markdown" <<'LUA'
+local buf = open(document())
+local LanguageTree = require("vim.treesitter.languagetree")
+local searches, search = 0, LanguageTree._get_injections
+LanguageTree._get_injections = function(...)
+  searches = searches + 1
+  return search(...)
+end
+-- How often somebody goes through the syntax trees of all languages.
+local foreign = 0
+local each = LanguageTree.for_each_tree
+LanguageTree.for_each_tree = function(...)
+  foreign = foreign + 1
+  return each(...)
+end
+-- The languages whose syntax trees the module reads.
+local read, trees = {}, LanguageTree.trees
+LanguageTree.trees = function(self)
+  read[self:lang()] = true
+  return trees(self)
+end
+local function change(callback)
+  vim.api.nvim_buf_set_text(buf, 2, 0, 2, 0, { "x" })
+  searches, foreign, read = 0, 0, {}
+  hidden(callback, buf, vim.fn.range(0, 40))
+end
+change(neovim)
+local own = searches > 0 and foreign > 0
+change(setup())
+io.write("own=", tostring(own), " mine=", searches, " trees=", foreign, " read=", table.concat(vim.tbl_keys(read), ","))
+LUA
+
+_case "the same lines are hidden, in any order of asking" "same same same" <<'LUA'
+local mine = setup()
+local buf = open(document())
+local rows = all_rows(buf)
+local expected = hidden(neovim, buf, rows)
+assert(#expected > 100, #expected)
+local mixed = vim.deepcopy(rows)
+math.randomseed(1)
+for i = #mixed, 2, -1 do
+  local j = math.random(i)
+  mixed[i], mixed[j] = mixed[j], mixed[i]
+end
+local function check(order)
+  local actual = hidden(mine, buf, order)
+  return vim.deep_equal(expected, actual) and "same" or vim.inspect(actual)
+end
+io.write(check(rows), " ", check(vim.fn.reverse(vim.deepcopy(rows))), " ", check(mixed))
+LUA
+
+# Drawing marks hidden lines too, from what the highlighter has at that time. So
+# compare what is hidden while Neovim searches, and after that, without asking.
+_case "after any edit, no line is hidden that Neovim alone would show" "background ok" <<'LUA'
+local lines = large()
+local set = vim.api.nvim_buf_set_lines
+local edits = {
+  insert = function(b) set(b, 0, 0, false, { "new" }) end,
+  insert_five = function(b) set(b, 0, 0, false, { "1", "2", "3", "4", "5" }) end,
+  delete = function(b) set(b, 0, 2, false, {}) end,
+  delete_fence = function(b) set(b, 7, 8, false, {}) end,
+  break_fence = function(b) vim.api.nvim_buf_set_text(b, 7, 0, 7, 1, {}) end,
+  open_fence = function(b) set(b, 0, 1, false, { "```" }) end,
+  twice = function(b) set(b, 0, 0, false, { "new" }); vim.cmd("redraw"); set(b, 0, 0, false, { "new" }) end,
+  undo = function(b) set(b, 0, 2, false, {}); vim.cmd("redraw"); vim.cmd("silent undo") end,
+  typing = function() vim.api.nvim_feedkeys(vim.keycode("ggOnew<Esc>jddP"), "tx", false) end,
+}
+local function run()
+  local result, waited = {}, false
+  for name, edit in vim.spairs(edits) do
+    local buf = open(lines)
+    settle(buf)
+    vim.bo.undolevels = vim.bo.undolevels
+    edit(buf)
+    local during = {}
+    repeat
+      vim.cmd("redraw")
+      waited = waited or highlighter.active[buf].parsing
+      for _, row in ipairs(hidden_now(buf)) do during[row] = true end
+      vim.wait(1)
+    until not highlighter.active[buf].parsing
+    settle(buf)
+    result[name] = { during = during, after = hidden_now(buf) }
+  end
+  return result, waited
+end
+local expected = run()
+setup()
+local actual, waited = run()
+local wrong = {}
+for name, result in vim.spairs(actual) do
+  local allowed = {}
+  for _, row in ipairs(expected[name].after) do allowed[row] = true end
+  for row in pairs(result.during) do
+    if not allowed[row] then wrong[#wrong + 1] = name .. " hides line " .. row end
+  end
+  if not vim.deep_equal(expected[name].after, result.after) then wrong[#wrong + 1] = name .. " differs after" end
+end
+io.write(waited and "background " or "never in the background ", #wrong == 0 and "ok" or table.concat(wrong, ", "))
+LUA
+
+# The search was begun with new trees, so what is drawn until its end needs them
+# as well.
+_case "no text stays hidden when a document outgrows the module during a search" "text=0 fences=true" <<'LUA'
+setup()
+local set = vim.api.nvim_buf_set_lines
+local lines = {}
+for _ = 1, 6 do vim.list_extend(lines, large()) end
+lines[#lines + 1] = ("a"):rep(1024 * 1024 - #table.concat(lines, "\n") - 1000)
+local buf = open(lines)
+settle(buf)
+set(buf, 0, 0, false, { "new" })
+vim.cmd("redraw")
+assert(highlighter.active[buf].parsing, "no search in the background")
+set(buf, -1, -1, false, { ("a"):rep(2000) })
+set(buf, 0, 0, false, { "second" })
+repeat
+  vim.cmd("redraw!")
+  vim.wait(1)
+until not highlighter.active[buf].parsing
+settle(buf)
+local text, fences = 0, 0
+for _, row in ipairs(hidden_now(buf)) do
+  if vim.api.nvim_buf_get_lines(buf, row, row + 1, false)[1]:find("^```") then
+    fences = fences + 1
+  else
+    text = text + 1
+  end
+end
+io.write("text=", text, " fences=", tostring(fences > 0))
+LUA
+
+_case "Markdown inside of a code block goes Neovim's own way" "same same" <<'LUA'
+local function run(edit)
+  local lines = { "````markdown", "# inner", "", "```sh", "echo", "```", "````", "", "end" }
+  vim.list_extend(lines, large())
+  local buf = open(lines)
+  settle(buf)
+  edit(buf)
+  settle(buf)
+  return hidden_now(buf)
+end
+local set = vim.api.nvim_buf_set_lines
+local edits = {
+  function(b) set(b, 0, 1, false, { "````text" }) end,
+  function(b) set(b, 3, 4, false, { "      ```sh" }) end,
+}
+local expected = vim.tbl_map(run, edits)
+setup()
+for i, edit in ipairs(edits) do
+  local actual = run(edit)
+  io.write(vim.deep_equal(expected[i], actual) and "same" or vim.inspect({ expected[i], actual }), i == 1 and " " or "")
+end
+LUA
+
+_case "a very large document goes Neovim's own way" "small=0 large=true hurried=true" <<'LUA'
+local mine = setup()
+local LanguageTree = require("vim.treesitter.languagetree")
+local searches, search = 0, LanguageTree._get_injections
+LanguageTree._get_injections = function(...)
+  searches = searches + 1
+  return search(...)
+end
+local function count(extra)
+  local buf = open({ "```", "x", "```", extra })
+  vim.api.nvim_buf_set_text(buf, 1, 0, 1, 0, { "y" })
+  searches = 0
+  hidden(mine, buf, { 0, 1, 2 })
+  return searches
+end
+io.write("small=", count(("a"):rep(1000)), " large=", tostring(count(("a"):rep(1024 * 1024)) > 0))
+vim.o.redrawtime = 100
+io.write(" hurried=", tostring(count(("a"):rep(100 * 1024)) > 0))
+LUA
+
+_case "small documents and the line after the last one" "0 1 2 0" <<'LUA'
+local mine = setup()
+local function count(lines)
+  local buf = open(lines)
+  local expected, actual = hidden(neovim, buf, all_rows(buf)), hidden(mine, buf, all_rows(buf))
+  return vim.deep_equal(expected, actual) and #expected or vim.inspect({ expected, actual })
+end
+local counts = { count({ "" }), count({ "```" }), count({ "```", "x", "```" }) }
+local buf = open({ "text" })
+counts[4] = #hidden(mine, buf, { 0, 1, 64 })
+io.write(table.concat(vim.tbl_map(tostring, counts), " "))
+LUA
+
+_case "drawing hides fences, and typing one shows its effect" "1,3 1,5" <<'LUA'
+setup()
+local buf = open({ "text", "```sh", "echo", "```", "end" })
+local function drawn()
+  vim.cmd("redraw!")
+  local rows = {}
+  for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(buf, namespace, 0, -1, { details = true })) do
+    if mark[4].conceal_lines then rows[#rows + 1] = mark[2] end
+  end
+  return table.concat(rows, ",")
+end
+local before = drawn()
+vim.api.nvim_buf_set_lines(buf, 2, 2, false, { "one", "two" })
+io.write(before, " ", drawn())
+LUA
+
+_case "a state that is being drawn stays" "true" <<'LUA'
+local mine = setup()
+local buf = open(document())
+local state = {}
+highlighter.active[buf]._highlight_states = state
+hidden(mine, buf, { 5 })
+io.write(tostring(highlighter.active[buf]._highlight_states == state))
+LUA
+
+_case "an error does not leave the stand-in behind" "false true" <<'LUA'
+local mine = setup()
+local buf = open(document())
+local tree = highlighter.active[buf].tree
+highlighter.prepare_highlight_states = function() error("broken") end
+local ok = pcall(mine, "conceal_line", vim.api.nvim_get_current_win(), buf, 5)
+io.write(tostring(ok), " ", tostring(highlighter.active[buf].tree == tree))
+LUA
+
+_case "other callbacks stay, and buffers without highlighting are ignored" "true true" <<'LUA'
+local before = callbacks
+local mine = setup()
+local others = true
+for name, callback in pairs(before) do
+  others = others and (name == "_on_conceal_line" or name == "on_win" or callbacks[name] == callback)
+end
+local buf = open({ "```", "x", "```" })
+vim.treesitter.stop(buf)
+io.write(tostring(others), " ", tostring((pcall(mine, "conceal_line", 0, buf, 0))))
+LUA
+
+_test_summary
