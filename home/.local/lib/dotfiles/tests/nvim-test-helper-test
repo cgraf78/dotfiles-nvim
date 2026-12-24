@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# A test that lost the path of its fixture must not reach the checkout it was
+# started in (nvim/helpers.sh).
+set -u
+# shellcheck source=nvim/helpers.sh
+. "${BASH_SOURCE[0]%/*}/nvim/helpers.sh" || exit 1
+
+echo '=== start directory ==='
+
+# Start a suite in a disposable repository, with its temporary files below that
+# repository too, and let it make the usual changes without a path.
+repo=$(_tmpdir) || exit 1
+repo=$(cd "${repo:?}" && pwd -P) || exit 1
+git init -q "$repo"
+git -C "$repo" -c user.name=Fixture -c user.email=fixture@example.invalid \
+  -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q --allow-empty -m sentinel
+mkdir "$repo/tmp"
+echo neighbor >"$repo/neighbor"
+cat >"$repo/suite" <<'SUITE'
+#!/usr/bin/env bash
+. "$1"
+lost=""
+for command in "config core.bare true" "worktree add ../lost" "branch lost"; do
+  # shellcheck disable=SC2086 # one word per argument.
+  {
+    (cd "$lost" && git $command) >/dev/null 2>&1 && echo "ran in the current directory: $command"
+    git -C "$lost" $command >/dev/null 2>&1 && echo "ran with an empty -C: $command"
+    (cd "$(_tmpdir)" && git $command) >/dev/null 2>&1 && echo "ran above a fixture: $command"
+    _env_clean PATH="$PATH" git -C .. $command >/dev/null 2>&1 && echo "ran one folder up: $command"
+  }
+done
+cat "${BASH_SOURCE[0]%/*}/neighbor"
+echo "$2"
+SUITE
+config=$(<"$repo/.git/config")
+refs=$(git -C "$repo" for-each-ref)
+helpers=$(cd "${BASH_SOURCE[0]%/*}/nvim" && pwd)/helpers.sh
+
+result=$(cd "$repo" && TMPDIR="$repo/tmp" bash ./suite "$helpers" "two words" 2>&1)
+_assert_eq "Git finds no repository, and the suite its neighbor and arguments" \
+  $'neighbor\ntwo words' "$result"
+_assert_eq "the caller's repository keeps its settings" "$config" "$(<"$repo/.git/config")"
+_assert_eq "the caller's repository keeps its branches" "$refs" "$(git -C "$repo" for-each-ref)"
+
+# Without the helper, a suite would go on with no protection at all.
+unguarded=""
+for suite in "${helpers%/*/*}"/*-test; do
+  loads=$(grep -m 1 -E '^(\.|source) .*nvim/helpers\.sh"' "$suite") || continue
+  [[ $loads == *' || exit 1' ]] || unguarded+=" ${suite##*/}"
+done
+_assert_eq "every suite stops when its helper does not load" "" "$unguarded"
+
+_test_summary

@@ -11,6 +11,7 @@ home/.local/lib/dotfiles/tests/nvim-speed-log-test
 home/.local/lib/dotfiles/tests/nvim-startup-deps-test
 home/.local/lib/dotfiles/tests/nvim-static-test
 home/.local/lib/dotfiles/tests/nvim-test
+home/.local/lib/dotfiles/tests/nvim-test-helper-test
 home/.local/lib/dotfiles/tests/nvim-text-edits-test
 home/.local/lib/dotfiles/tests/nvim-treesitter-test
 home/.local/lib/dotfiles/tests/nvim-update-test

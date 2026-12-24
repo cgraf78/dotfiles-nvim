@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -u
-. "${BASH_SOURCE[0]%/*}/nvim/helpers.sh"
+. "${BASH_SOURCE[0]%/*}/nvim/helpers.sh" || exit 1
 config=$HOME/.config/ripgrep/config.editor
 fixture=$HOME/.local/lib/dotfiles/tests/fixtures/nvim-link-routes.tsv
 nvim_test_contains 'ripgrep linkification uses the editor-owned host adapter' \

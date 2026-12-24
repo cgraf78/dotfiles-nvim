@@ -3,7 +3,7 @@
 # (config/dot-runtime.lua), and that the answers are those of the usual way.
 set -u
 # shellcheck source=nvim/helpers.sh
-. "${BASH_SOURCE[0]%/*}/nvim/helpers.sh"
+. "${BASH_SOURCE[0]%/*}/nvim/helpers.sh" || exit 1
 
 _test_managed_nvim_bin || exit 1
 NVIM_TEST_BIN=$REPLY
