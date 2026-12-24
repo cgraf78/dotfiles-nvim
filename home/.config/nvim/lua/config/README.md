@@ -26,6 +26,15 @@ parses a Markdown document once after all edits.
 for hidden lines, such as code fences, before it shows a typed key, and this
 limits that search to the language of the document itself.
 
+`rainbow-strategy.lua` keeps rainbow-delimiters from coloring a file twice when it
+is opened.
+
+`speed-log.lua` records in `stdpath("state")/speed/log.jsonl` how long Neovim
+kept its user waiting at start, after a key, and when quitting, with the code
+that ran and how busy the machine was. It names code files of Neovim, its
+plugins, and this configuration, but no other files and no text, and nothing
+leaves the machine. `vim.g.speed_log = false` turns it off.
+
 LazyVim loads `options.lua`, `autocmds.lua`, and `keymaps.lua` by convention.
 Keep this lower-profile directory independent of LSP, Mason, debugger,
 formatter, and linter policy. `dotfiles-dev` contributes those modules when the

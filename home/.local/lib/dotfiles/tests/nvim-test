@@ -917,6 +917,55 @@ else
     "$expected" "$result"
 fi
 
+if [[ $NVIM_TEST_PLUGIN_INSTALL_DISABLED == 1 &&
+  ! -d $XDG_DATA_HOME/nvim/lazy/rainbow-delimiters.nvim ]]; then
+  _pass "rainbow: single pass skipped: host plugin cache lacks rainbow-delimiters.nvim"
+else
+  # Attach twice, as opening a file does. Every pass over the buffer clears it
+  # first, so the clears count the passes.
+  result=$(_nvim_lua '
+    vim.opt.runtimepath:prepend(vim.fn.stdpath("data") .. "/lazy/rainbow-delimiters.nvim")
+    if not pcall(vim.treesitter.language.add, "lua") then
+      print("skip")
+      return
+    end
+    local lib = require("rainbow-delimiters.lib")
+    local clear = lib.clear_namespace
+    local passes
+    lib.clear_namespace = function(...)
+      passes = passes + 1
+      return clear(...)
+    end
+    local function colors()
+      local buf = vim.api.nvim_create_buf(true, false)
+      vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "local t = { { f(1), g((2)) } }", "h({})" })
+      vim.bo[buf].filetype = "lua"
+      lib.attach(buf)
+      passes = 0
+      lib.attach(buf)
+      local marks = {}
+      for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(buf, lib.nsids.lua, 0, -1, { details = true })) do
+        marks[#marks + 1] = { mark[2], mark[3], mark[4].hl_group }
+      end
+      return passes, #marks > 0 and vim.inspect(marks)
+    end
+    local _, expected = colors()
+    for _, spec in ipairs(dofile(vim.fn.expand("~/.config/nvim/lua/plugins/ui.lua"))) do
+      if spec[1] == "HiPhish/rainbow-delimiters.nvim" then
+        spec.init()
+      end
+    end
+    local count, actual = colors()
+    print("passes=" .. count .. " same=" .. tostring(expected and actual == expected))
+  ')
+  if [[ $result == skip ]]; then
+    _pass "rainbow: single pass skipped: this Neovim bundles no Lua parser"
+  else
+    _assert_eq "rainbow: a repeated attach colors the buffer once, with the same result" \
+      "passes=1 same=true" "$result"
+  fi
+fi
+
 result=$(_nvim_lua '
   package.loaded["nvim_workspace"] = {
     files = function(opts)

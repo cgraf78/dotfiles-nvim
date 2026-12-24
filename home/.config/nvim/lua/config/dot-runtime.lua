@@ -85,6 +85,13 @@ function M.dep_file(repo, relpath)
   return path
 end
 
+-- The directories of the dependencies that this process has used.
+function M.dep_roots()
+  return vim.tbl_filter(function(root)
+    return root ~= false
+  end, vim.tbl_values(dep_root_cache))
+end
+
 -- Resolve a shdeps-managed dependency file and load it via dofile. Errors when
 -- the file is missing unless opts.optional is set, in which case it returns nil
 -- so adapters that degrade gracefully can fall back to other behavior.
