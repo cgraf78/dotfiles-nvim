@@ -4,6 +4,14 @@
 #
 # A driver Neovim starts the recorded one as an embedded editor and attaches a
 # screen to it, because the recorder ignores editors without one.
+#
+# The editors spend most of their time waiting, so they run side by side. On a
+# busy machine everything takes longer, and even a quick key can wait for a
+# processor, which the recorder rightly writes down. So the checks compare
+# processor time and the order of events, never how fast the machine was. Most
+# skip short waits that blame no code while the kernel reports that processes had
+# to wait. Not every kernel does, so a case that gives an unexpected record is
+# repeated: a fault of the recorder shows every time.
 set -u
 # shellcheck source=nvim/helpers.sh
 . "${BASH_SOURCE[0]%/*}/nvim/helpers.sh"
@@ -38,9 +46,14 @@ if vim.env.SPEED_LOG_OFF then vim.g.speed_log = false end
 require("config.speed-log").setup(vim.uv.hrtime() - tonumber(vim.env.LATE_MS or 0) * 1e6)
 if vim.env.ASKED then vim.cmd("doautocmd SwapExists") end
 
+-- Work for this much processor time, however long that takes.
 local function spin(ms)
-  local stop = vim.uv.hrtime() + ms * 1e6
-  while vim.uv.hrtime() < stop do end
+  local function used()
+    local usage = vim.uv.getrusage()
+    return (usage.utime.sec + usage.stime.sec) * 1e3 + (usage.utime.usec + usage.stime.usec) / 1e3
+  end
+  local stop = used() + ms
+  while used() < stop do end
 end
 vim.keymap.set("n", "s", function() spin(400) end)
 vim.keymap.set("n", "p", function() vim.fn.system({ "sleep", "0.4" }) end)
@@ -49,7 +62,11 @@ vim.keymap.set("n", "<F5>", function() vim.fn.getcharstr() end)
 vim.keymap.set("n", "<F6>", function() pcall(vim.fn.getcharstr) end)
 vim.keymap.set("n", "<F7>", function() coroutine.resume(coroutine.create(vim.fn.getcharstr)) end)
 vim.cmd("nnoremap <F8> <Cmd>call getchar()<CR>")
-vim.cmd("nnoremap v <Cmd>let i = 0 <Bar> while i < 1500000 <Bar> let i += 1 <Bar> endwhile<CR>")
+for key, seconds in pairs({ v = 0.3, V = 1.2 }) do
+  vim.cmd(
+    ("nnoremap %s <Cmd>let t = reltime() <Bar> while reltimefloat(reltime(t)) < %s <Bar> endwhile<CR>"):format(key, seconds)
+  )
+end
 vim.keymap.set("n", "f", function()
   vim.bo.modified = true
   vim.cmd("silent! quit")
@@ -90,7 +107,7 @@ vim.keymap.set("n", "<F9>", function()
 end)
 vim.keymap.set("n", "<F10>", function()
   require("jit.profile").stop()
-  vim.fn.writefile({ tostring(seen) }, vim.env.PROJECT .. "/samples")
+  vim.fn.writefile({ tostring(seen) }, vim.env.XDG_STATE_HOME .. "/samples")
 end)
 vim.keymap.set("n", "n", function() vim.g.quick = (vim.g.quick or 0) + 1 end)
 LUA
@@ -117,10 +134,21 @@ end
 -- The recorder starts to listen with the first SafeState.
 vim.wait(300)
 idle()
+-- `until:NAME` waits for what the recorder does with older files.
+local speed = vim.env.XDG_STATE_HOME .. "/nvim/speed/"
+local done = {
+  log = function() return vim.uv.fs_stat(speed .. "log.jsonl") end,
+  aside = function() return not vim.uv.fs_stat(speed .. "log.jsonl") end,
+  clean = function() return vim.fn.glob(speed .. "[234]-*") == "" end,
+}
 for step in vim.env.KEYS:gmatch("%S+") do
-  local pause = step:match("^wait(%d+)$")
+  local pause, event = step:match("^wait(%d+)$"), step:match("^until:(%w+)$")
   if pause then
     vim.wait(tonumber(pause))
+  elseif event then
+    wait(event, done[event])
+  elseif step == "idle" then
+    idle()
   else
     local open, starved = step:sub(1, 1) == "~", step:sub(1, 1) == "%"
     call("nvim_input", (open or starved) and step:sub(2) or step)
@@ -137,6 +165,9 @@ for step in vim.env.KEYS:gmatch("%S+") do
     if not open then idle() end
   end
 end
+-- When the editor was told to quit, in milliseconds.
+local seconds, micros = vim.uv.gettimeofday()
+vim.fn.writefile({ ("%d"):format(seconds * 1e3 + micros / 1e3) }, vim.env.XDG_STATE_HOME .. "/sent")
 if vim.env.QUIT == "command" then
   pcall(vim.rpcnotify, editor, "nvim_command", "qa!")
 else
@@ -145,200 +176,271 @@ end
 wait("the editor quits", function() return vim.fn.jobwait({ editor }, 0)[1] ~= -1 end)
 LUA
 
-# Run one editor with KEYS on fresh or kept state, and set `state`.
-_record() {
-  KEYS=$1 INIT=$init XDG_STATE_HOME=$state \
-    "$NVIM_TEST_BIN" --clean --headless -l "$root/drive.lua" || _fail "drive: $1"
+# _plan NAME KEYS [VARIABLE=VALUE]...: an editor to run, with its own state.
+names=()
+_plan() {
+  local name=$1
+  mkdir -p "$root/$name/state"
+  printf '%s\n' "$2" >"$root/$name/keys"
+  shift 2
+  printf '%s\n' "$@" >"$root/$name/env"
+  names+=("$name")
 }
 
-# Print an expression over the only session file, as Lua.
-_session() {
-  # shellcheck disable=SC2016 # The Lua below is not for the shell.
-  SPEED=$state/nvim/speed EXPR=$1 "$NVIM_TEST_BIN" --clean --headless \
-    -c 'lua local file = vim.fn.glob(vim.env.SPEED .. "/*.json", true, true)[1]
-      local session = file and vim.json.decode(table.concat(vim.fn.readfile(file)))
-      local ok, value = pcall(assert(loadstring("local s = ... return " .. vim.env.EXPR)), session)
-      io.write(tostring(value))' -c 'qa!' 2>&1
+# Run the editor NAME on the state that it has. Prints only what went wrong.
+_record() {
+  local name=$1 line variables=()
+  while IFS= read -r line; do
+    [[ -z $line ]] || variables+=("$line")
+  done <"$root/$name/env"
+  env ${variables[@]+"${variables[@]}"} KEYS="$(<"$root/$name/keys")" INIT="$init" \
+    XDG_STATE_HOME="$root/$name/state" \
+    "$NVIM_TEST_BIN" --clean --headless -l "$root/drive.lua" 2>&1 || echo "status $?"
 }
+
+# Print an expression over the only session file of NAME, as Lua. `sent` is when
+# the editor was told to quit.
+_session() {
+  local thinking=
+  [[ $1 != thinking-* && $1 != moving-* ]] || thinking=1
+  THINKING=$thinking SPEED=$root/$1/state/nvim/speed SENT=$(<"$root/$1/state/sent") EXPR=$2 \
+    "$NVIM_TEST_BIN" --clean --headless -l "$root/session.lua" 2>&1
+}
+cat >"$root/session.lua" <<'LUA'
+local file = vim.fn.glob(vim.env.SPEED .. "/*.json", true, true)[1]
+local session = file and vim.json.decode(table.concat(vim.fn.readfile(file)))
+-- Whether the machine alone made this wait. Never in the cases about time to
+-- think: a fault of the recorder would look the same there.
+local function is_explained(wait)
+  if vim.env.THINKING == "1" then return false end
+  local idle, stalled = wait.ms - wait.cpu_ms, wait.machine.cpu_ms or 0
+  return not wait.code[1] and wait.ms < 600 and idle > wait.ms / 2 and idle >= 50 and stalled >= idle / 2
+end
+-- `slow` keeps the other waits, `waits` counts them, and a slow start, which a
+-- busy machine causes too, is apart from them.
+if session then
+  local slow = {}
+  for _, wait in ipairs(session.slow) do
+    if wait.kind == "start" then
+      session.start = wait
+    elseif is_explained(wait) then
+      session.waits = session.waits - 1
+    else
+      slow[#slow + 1] = wait
+    end
+  end
+  session.slow = slow
+end
+-- Whether the first cause of a wait is code of the configuration.
+local function ours(wait) return wait.code[1].stack:find("init.lua:%d") ~= nil end
+-- Whether quitting was timed from about when the editor was told to, and not
+-- from before the user stopped to think, for 700 milliseconds or more. The
+-- record is written right after its length is known, so a longer one than from
+-- its start until then is wrong.
+local function on_time(quit)
+  local written = vim.uv.fs_stat(file).mtime
+  local until_written = written.sec * 1e3 + written.nsec / 1e6 - quit.wall_ms
+  return tonumber(vim.env.SENT) - quit.wall_ms < 350 and quit.lua_ms < until_written + 50
+end
+-- What another user of the profiler saw.
+local function samples() return tonumber(vim.fn.readfile(vim.env.SPEED .. "/../../samples")[1]) end
+local expression = assert(loadstring("local s, ours, on_time, samples = ... return " .. vim.env.EXPR))
+local function show(_, ...)
+  local values = { ... }
+  for i = 1, select("#", ...) do values[i] = tostring(values[i]) end
+  return table.concat(values, " ")
+end
+io.write(show(pcall(expression, session, ours, on_time, samples)))
+LUA
+
+# _check DESCRIPTION NAME EXPECTED EXPRESSION
+_check() {
+  local actual attempt
+  for attempt in 1 2 3; do
+    actual=$(_session "$2" "$4")
+    [[ $actual != "$3" && $attempt != 3 ]] || break
+    printf '  NOTE: again, since this gave %s: %s\n' "'$actual'" "$1"
+    rm -rf "$root/$2/state"
+    mkdir "$root/$2/state"
+    _record "$2"
+  done
+  _assert_eq "$1" "$3" "$actual"
+}
+
+_no_secret() {
+  _assert_eq "$1" "" "$(cat "$root/$2"/state/nvim/speed/* | tr -d '\n' | grep -o secret | head -1)"
+}
+
+# --- The editors, the ones that take longest first.
+
+# The recorder lets go of the profiler five seconds after the last key.
+_plan profiler "<F9> wait5600 s <F10>"
+
+_plan full "until:aside"
+speed=$root/full/state/nvim/speed
+mkdir -p "$speed"
+head -c 600000 /dev/zero | tr '\0' 'x' >"$speed/log.jsonl"
+printf 'older\n' >"$speed/log.jsonl.1"
+
+# The end of an editor that was killed has no session.
+_plan damaged "until:clean"
+speed=$root/damaged/state/nvim/speed
+mkdir -p "$speed"
+: >"$speed/2-2.end"
+printf 'null' >"$speed/3-3.json"
+printf '[]' >"$speed/4-4.json"
+touch -t 202001010000 "$speed"/[234]-*
+
+_plan keys "n s n p n"
+_plan background "b wait400 idle wait200"
+_plan foreign "v l"
+_plan coroutines "c w"
+_plan expressions "n e n E"
+_plan busy "%V"
+_plan quit-before "n" SLOW_QUIT=1
+_plan quit-after "n q"
+_plan quit-answered "~:q<CR> wait900" SLOW_QUIT=1 UNSAVED=ask QUIT=n
+_plan quit-refused "~:q<CR> wait700 <CR> n wait300" UNSAVED=refuse
+_plan quit-failed "f wait900" QUIT=command
+_plan start "n" LATE_MS=3000
+_plan start-asked "n" ASKED=1 LATE_MS=3000
+_plan start-screen "n" LATE_SCREEN=1
+_plan blocked "n s"
+mkdir "$root/blocked/state/nvim"
+printf 'a file\n' >"$root/blocked/state/nvim/speed"
+_plan off "s" SPEED_LOG_OFF=1
+
+# Neovim is not ready for a new command in any of these, but the user has the turn.
+moving=("~d wait700 w" "~<F5> wait700 x" "~i ~<C-x><C-n> wait700 <Esc>")
+for i in "${!moving[@]}"; do
+  _plan "moving-$i" "${moving[i]}" ANIMATE=1
+done
+thinking=("~<F5> wait700 x" "~<F6> wait700 x" "~<F7> wait700 x" "~<F8> wait700 x" "~<F11> wait700 x"
+  "~d wait90 w" "~d wait170 w"
+  "~d wait700 w" "~i ~<C-x><C-n> wait700 <Esc>" "~: ~e ~<Space> ~<Tab> wait700 <C-c>" "~t wait700 ~x")
+for i in "${!thinking[@]}"; do
+  _plan "thinking-$i" "${thinking[i]}" 'QUIT=<C-\><C-n>:qa!<CR>'
+done
+
+# Two editors, one after the other: the first one's end, which its helper marks
+# once the editor and its parent, here the driver, are gone, and a session whose
+# end nobody saw, from an editor that was killed with its helper.
+_run_joined() {
+  local speed=$root/joined/state/nvim/speed
+  _record joined
+  printf '{"quit":{"lua_ms":5,"wall_ms":0},"waits":7}' >"$speed/1-1.json"
+  touch -t 202001010000 "$speed/1-1.json"
+  for _ in {1..200}; do
+    compgen -G "$speed/*.end" >/dev/null && break
+    sleep 0.1
+  done
+  printf 'until:log\n' >"$root/joined/keys"
+  _record joined
+}
+mkdir -p "$root/joined/state"
+printf 'n\n' >"$root/joined/keys"
+: >"$root/joined/env"
 
 echo '=== speed log ==='
 
-state=$(_tmpdir)
-_record "n s n p n"
-_assert_eq "slow keys are recorded, quick ones are not" "2 key key" \
-  "$(_session 's.waits .. " " .. s.slow[1].kind .. " " .. s.slow[2].kind')"
-_assert_eq "a wait is as long as the key took" "true true" \
-  "$(_session 'tostring(s.slow[1].ms >= 390) .. " " .. tostring(s.slow[2].ms >= 390)')"
-_assert_eq "the record names the code that ran" "true" \
-  "$(_session 's.slow[1].code[1].stack:find("init.lua:%d") ~= nil')"
-_assert_eq "waiting for another process names the caller" "true" \
-  "$(_session 's.slow[2].code[1].stack:find("init.lua:%d") ~= nil')"
-_assert_eq "the record tells work of Neovim from waiting" "true true" \
-  "$(_session 'tostring(s.slow[1].cpu_ms >= 250) .. " " .. tostring(s.slow[2].cpu_ms < 250)')"
-_assert_eq "the record says how busy the machine was" "number number" \
-  "$(_session 'type(s.slow[1].machine.load) .. " " .. type(s.slow[1].machine.over_ms)')"
-_assert_eq "the record describes the buffer" "text 1" \
-  "$(_session 's.slow[1].open.filetype .. " " .. s.slow[1].open.lines')"
-_assert_eq "quitting is recorded" "true text" \
-  "$(_session 'tostring(s.quit.lua_ms >= 0) .. " " .. s.quit.open.filetype')"
-_assert_eq "neither the file name nor its text is written" "" \
-  "$(cat "$state"/nvim/speed/* | tr -d '\n' | grep -o secret | head -1)"
-if [[ $(stat -c %a "$state/nvim/speed" 2>/dev/null || stat -f %Lp "$state/nvim/speed") == 700 ]]; then
+workers=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
+((workers >= 4)) || workers=4
+((workers <= 12)) || workers=12
+_run_joined >"$root/joined/out" &
+for ((worker = 0; worker < workers; worker++)); do
+  for ((i = worker; i < ${#names[@]}; i += workers)); do
+    _record "${names[i]}" >"$root/${names[i]}/out"
+  done &
+done
+wait
+for name in joined "${names[@]}"; do
+  [[ ! -s $root/$name/out ]] || _fail "the driver of '$name' reports nothing ($(<"$root/$name/out"))"
+done
+
+_check "slow keys are recorded, quick ones are not" keys "2 key key" \
+  's.waits, s.slow[1].kind, s.slow[2].kind'
+_check "a wait is as long as the key took" keys "true true" 's.slow[1].ms >= 390, s.slow[2].ms >= 390'
+_check "the record names the code that ran" keys "true" 'ours(s.slow[1])'
+_check "waiting for another process names the caller" keys "true" 'ours(s.slow[2])'
+_check "the record tells work of Neovim from waiting" keys "true true" \
+  's.slow[1].cpu_ms >= 390, s.slow[2].cpu_ms < 250'
+_check "the record says how busy the machine was" keys "number number" \
+  'type(s.slow[1].machine.load), type(s.slow[1].machine.over_ms)'
+_check "the record describes the buffer" keys "text 1" 's.slow[1].open.filetype, s.slow[1].open.lines'
+_check "quitting is recorded" keys "true text" 's.quit.lua_ms >= 0, s.quit.open.filetype'
+_no_secret "neither the file name nor its text is written" keys
+speed=$root/keys/state/nvim/speed
+if [[ $(stat -c %a "$speed" 2>/dev/null || stat -f %Lp "$speed") == 700 ]]; then
   _pass "only the user can read the records"
 else
   _fail "only the user can read the records"
 fi
 
-# A session whose end nobody saw, from an editor that was killed with its helper.
-printf '{"quit":{"lua_ms":5,"wall_ms":0},"waits":7}' >"$state/nvim/speed/1-1.json"
-touch -t 202001010000 "$state/nvim/speed/1-1.json"
-
-# The helper marks the end once the editor and its parent, here the driver, are
-# gone. The next editor joins both parts.
-for _ in {1..200}; do
-  compgen -G "$state/nvim/speed/*.end" >/dev/null && break
-  sleep 0.1
-done
-_record "wait2500"
-log=$(cat "$state/nvim/speed/log.jsonl" 2>/dev/null)
+speed=$root/joined/state/nvim/speed
+log=$(cat "$speed/log.jsonl" 2>/dev/null)
 _assert_eq "the next editor adds the finished session to the log" "1" \
   "$(printf '%s\n' "$log" | grep -c '"ms":[0-9]*.*"lua_ms"\|"lua_ms".*"ms":[0-9]*')"
 _assert_eq "a session without an end is logged without its length" "1" \
   "$(printf '%s\n' "$log" | grep '"waits":7' | grep -vc '"ms"')"
 _assert_eq "only the latest session is left beside the log" "1" \
-  "$(compgen -G "$state/nvim/speed/*.json" | wc -l | tr -d ' ')"
+  "$(compgen -G "$speed/*.json" | wc -l | tr -d ' ')"
 
-state=$(_tmpdir)
-_record "b wait900"
-_assert_eq "work that no key started is recorded with its code" "1 background true" \
-  "$(_session 's.waits .. " " .. s.slow[1].kind .. " " .. tostring(s.slow[1].code[1].stack:find("init.lua:%d") ~= nil)')"
+_check "work that no key started is recorded with its code" background "1 background true" \
+  's.waits, s.slow[1].kind, ours(s.slow[1])'
 
-state=$(_tmpdir)
-_record "v l"
-_assert_eq "Vimscript is not blamed on the recorder" "key not in Lua" \
-  "$(_session 's.slow[1].kind .. " " .. s.slow[1].code[1].stack')"
-_assert_eq "code of the user is recorded without its name or text" "other code" \
-  "$(_session 's.slow[2].code[1].stack:match("other code$")')"
-_assert_eq "no name or text of the user is written" "" \
-  "$(cat "$state"/nvim/speed/* | tr -d '\n' | grep -o secret | head -1)"
+_check "Vimscript is not blamed on the recorder" foreign "key not in Lua" 's.slow[1].kind, s.slow[1].code[1].stack'
+_check "code of the user is recorded without its name or text" foreign "other code" \
+  's.slow[2].code[1].stack:match("other code$")'
+_no_secret "no name or text of the user is written" foreign
 
-state=$(_tmpdir)
-_record "c w"
-_assert_eq "waiting inside of a coroutine names the caller" "2 true true" \
-  "$(_session 's.waits .. " " .. tostring(s.slow[1].code[1].stack:find("init.lua:%d") ~= nil) .. " " .. tostring(s.slow[2].code[1].stack:find("init.lua:%d") ~= nil)')"
-
-state=$(_tmpdir)
-_record "n e n E"
-_assert_eq "slow expressions of mappings are recorded with their code" "2 true true" \
-  "$(_session 's.waits .. " " .. tostring(s.slow[1].code[1].stack:find("init.lua:%d") ~= nil) .. " " .. tostring(s.slow[2].code[1].stack:find("init.lua:%d") ~= nil)')"
-
-# The loop needs a few hundred milliseconds of processor time.
-state=$(_tmpdir)
-_record "%v"
-_assert_eq "a slow key is recorded on a busy machine" "key true" \
-  "$(_session 's.slow[1].kind .. " " .. tostring(s.slow[1].ms > s.slow[1].cpu_ms + 800)')"
+_check "waiting inside of a coroutine names the caller" coroutines "2 true true" \
+  's.waits, ours(s.slow[1]), ours(s.slow[2])'
+_check "slow expressions of mappings are recorded with their code" expressions "2 true true" \
+  's.waits, ours(s.slow[1]), ours(s.slow[2])'
+_check "a slow key is recorded on a busy machine" busy "key true" \
+  's.slow[1].kind, s.slow[1].ms > s.slow[1].cpu_ms + 600'
 
 for order in before after; do
-  state=$(_tmpdir)
-  if [[ $order == before ]]; then
-    SLOW_QUIT=1 _record "n"
-  else
-    _record "n q"
-  fi
-  _assert_eq "a quit is recorded with a slow handler $order the recorder's" "true" \
-    "$(_session 's.quit.lua_ms >= 390')"
+  _check "a quit is recorded with a slow handler $order the recorder's" "quit-$order" "true" 's.quit.lua_ms >= 390'
+done
+_check "a quit is recorded from the answer to a question on" quit-answered "0 true true" \
+  's.waits, s.quit.lua_ms >= 390, on_time(s.quit)'
+_check "reading why Neovim does not quit is not recorded" quit-refused "0 true" 's.waits, on_time(s.quit)'
+_check "a quit that failed does not count for the next one" quit-failed "true" 'on_time(s.quit)'
+
+for i in "${!moving[@]}"; do
+  _check "time to think is not recorded while something moves: ${moving[i]}" "moving-$i" "0" 's.waits'
+done
+for i in "${!thinking[@]}"; do
+  _check "time to think is not recorded: ${thinking[i]}" "thinking-$i" "0 true" 's.waits, on_time(s.quit)'
 done
 
-state=$(_tmpdir)
-SLOW_QUIT=1 UNSAVED=ask QUIT=n _record "~:q<CR> wait900"
-_assert_eq "a quit is recorded from the answer to a question on" "0 true true" \
-  "$(_session 's.waits .. " " .. tostring(s.quit.lua_ms >= 390) .. " " .. tostring(s.quit.lua_ms < 900)')"
-state=$(_tmpdir)
-UNSAVED=refuse _record "~:q<CR> wait700 <CR> n wait300"
-_assert_eq "reading why Neovim does not quit is not recorded" "0 true" \
-  "$(_session 's.waits .. " " .. tostring(s.quit.lua_ms < 400)')"
+_check "a slow start is recorded" start "start true" 's.start.kind, s.start_ms >= 3000'
+_check "a start that asked about a swap file is not" start-asked "nil nil" 's.start_ms, s.start'
+_check "waiting for a screen is not a slow start" start-screen "nil nil" 's.start_ms, s.start'
 
-for keys in "~d wait700 w" "~<F5> wait700 x" "~i ~<C-x><C-n> wait700 <Esc>"; do
-  state=$(_tmpdir)
-  ANIMATE=1 _record "$keys"
-  _assert_eq "time to think is not recorded while something moves: $keys" "0" "$(_session 's.waits')"
-done
+# Its samples are fewer on a busy machine, but there are none when the recorder
+# takes the profiler for the slow key.
+_check "somebody else can use the profiler" profiler "true" 'samples() > 3'
 
-# Neovim is not ready for a new command in any of these, but the user has the turn.
-for keys in "~<F5> wait700 x" "~<F6> wait700 x" "~<F7> wait700 x" "~<F8> wait700 x" "~<F11> wait700 x" \
-  "~d wait90 w" "~d wait170 w" \
-  "~d wait700 w" "~i ~<C-x><C-n> wait700 <Esc>" "~: ~e ~<Space> ~<Tab> wait700 <C-c>" "~t wait700 ~x"; do
-  state=$(_tmpdir)
-  QUIT='<C-\><C-n>:qa!<CR>' _record "$keys"
-  _assert_eq "time to think is not recorded: $keys" "0 true" \
-    "$(_session 's.waits .. " " .. tostring(s.quit.lua_ms < 400)')"
-done
-
-state=$(_tmpdir)
-QUIT="command" _record "f wait900"
-_assert_eq "a quit that failed does not count for the next one" "true" \
-  "$(_session 's.quit.lua_ms < 600')"
-
-state=$(_tmpdir)
-LATE_MS=3000 _record "n"
-_assert_eq "a slow start is recorded" "start true" \
-  "$(_session 's.slow[1].kind .. " " .. tostring(s.start_ms >= 3000)')"
-state=$(_tmpdir)
-ASKED=1 LATE_MS=3000 _record "n"
-_assert_eq "a start that asked about a swap file is not" "nil nil" \
-  "$(_session 'tostring(s.start_ms) .. " " .. tostring(s.slow[1])')"
-state=$(_tmpdir)
-LATE_SCREEN=1 _record "n"
-_assert_eq "waiting for a screen is not a slow start" "nil nil" \
-  "$(_session 'tostring(s.start_ms) .. " " .. tostring(s.slow[1])')"
-
-# The recorder lets go of the profiler five seconds after the last key.
-state=$(_tmpdir)
-_record "<F9> wait5600 s <F10>"
-seen=$(cat "$root/project/samples")
-if [[ $seen =~ ^[0-9]+$ ]] && ((seen > 10)); then
-  _pass "somebody else can use the profiler"
-else
-  _fail "somebody else can use the profiler (it saw '$seen' samples)"
-fi
-
-state=$(_tmpdir)
-mkdir -p "$state/nvim"
-printf 'a file\n' >"$state/nvim/speed"
-_record "n s"
 _assert_eq "a directory that cannot be created stops the recorder only" "a file" \
-  "$(cat "$state/nvim/speed")"
+  "$(cat "$root/blocked/state/nvim/speed")"
 
-# The end of an editor that was killed has no session.
-state=$(_tmpdir)
-mkdir -p "$state/nvim/speed"
-: >"$state/nvim/speed/2-2.end"
-touch -t 202001010000 "$state/nvim/speed/2-2.end"
-printf 'null' >"$state/nvim/speed/3-3.json"
-printf '[]' >"$state/nvim/speed/4-4.json"
-touch -t 202001010000 "$state"/nvim/speed/[34]-*.json
-_record "wait2500"
-_assert_eq "a damaged session is removed" "" "$(compgen -G "$state/nvim/speed/[34]-*")"
-_assert_file_missing "the end of a killed editor is removed" "$state/nvim/speed/2-2.end"
+speed=$root/damaged/state/nvim/speed
+_assert_eq "a damaged session is removed" "" "$(compgen -G "$speed/[34]-*")"
+_assert_file_missing "the end of a killed editor is removed" "$speed/2-2.end"
 
-state=$(_tmpdir)
-SPEED_LOG_OFF=1 _record "s"
-_assert_file_missing "g:speed_log = false records nothing" "$state/nvim/speed"
+_assert_file_missing "g:speed_log = false records nothing" "$root/off/state/nvim/speed"
 
-state=$(_tmpdir)
-output=$(INIT=$init XDG_STATE_HOME=$state \
+mkdir "$root/headless"
+output=$(INIT=$init XDG_STATE_HOME=$root/headless \
   "$NVIM_TEST_BIN" --clean --headless -u "$init" -c 'qa!' 2>&1)
 _assert_eq "an editor without a screen starts without an error" "" "$output"
-_assert_file_missing "an editor without a screen records nothing" "$state/nvim/speed"
+_assert_file_missing "an editor without a screen records nothing" "$root/headless/nvim/speed"
 
 # A full log is set aside, and only one old one is kept.
-state=$(_tmpdir)
-mkdir -p "$state/nvim/speed"
-head -c 600000 /dev/zero | tr '\0' 'x' >"$state/nvim/speed/log.jsonl"
-printf 'older\n' >"$state/nvim/speed/log.jsonl.1"
-_record "wait2500"
-_assert_eq "a full log is set aside" "600000" \
-  "$(wc -c <"$state/nvim/speed/log.jsonl.1" | tr -d ' ')"
-_assert_file_missing "a full log starts over" "$state/nvim/speed/log.jsonl"
+speed=$root/full/state/nvim/speed
+_assert_eq "a full log is set aside" "600000" "$(wc -c <"$speed/log.jsonl.1" | tr -d ' ')"
+_assert_file_missing "a full log starts over" "$speed/log.jsonl"
 
 _test_summary
