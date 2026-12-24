@@ -22,6 +22,10 @@ exit with an error when one could not be updated.
 use, so that Neovim does not go through all diagnostics after each edit, and
 parses a Markdown document once after all edits.
 
+`hidden-lines.lua` keeps typing in a large Markdown document fast. Neovim looks
+for hidden lines, such as code fences, before it shows a typed key, and this
+limits that search to the language of the document itself.
+
 LazyVim loads `options.lua`, `autocmds.lua`, and `keymaps.lua` by convention.
 Keep this lower-profile directory independent of LSP, Mason, debugger,
 formatter, and linter policy. `dotfiles-dev` contributes those modules when the
