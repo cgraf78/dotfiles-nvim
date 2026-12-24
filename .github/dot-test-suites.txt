@@ -8,6 +8,7 @@ home/.local/lib/dotfiles/tests/nvim-merges-test
 home/.local/lib/dotfiles/tests/nvim-private-files-test
 home/.local/lib/dotfiles/tests/nvim-shdeps-hooks-test
 home/.local/lib/dotfiles/tests/nvim-speed-log-test
+home/.local/lib/dotfiles/tests/nvim-startup-deps-test
 home/.local/lib/dotfiles/tests/nvim-static-test
 home/.local/lib/dotfiles/tests/nvim-test
 home/.local/lib/dotfiles/tests/nvim-text-edits-test

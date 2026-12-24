@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+# Tests that startup asks shdeps for all dependencies side by side
+# (config/dot-runtime.lua), and that the answers are those of the usual way.
+set -u
+# shellcheck source=nvim/helpers.sh
+. "${BASH_SOURCE[0]%/*}/nvim/helpers.sh"
+
+_test_managed_nvim_bin || exit 1
+NVIM_TEST_BIN=$REPLY
+_require_nvim_version "nvim-startup-deps-test" "$NVIM_TEST_BIN"
+
+root=$(cd "$(_tmpdir)" && pwd -P)
+export XDG_STATE_HOME=$root/state XDG_CACHE_HOME=$root/cache XDG_DATA_HOME=$root/data
+export NVIM_LOG_FILE=$root/nvim.log LOG=$root/log ROOT=$root
+names=$root/state/nvim/startup-deps
+runtime=$root/home/.config/nvim/lua/config/dot-runtime.lua
+export RUNTIME=$runtime
+mkdir -p "${runtime%/*}" "$root/home/.local/lib/shdeps/shdeps" "$root/bin"
+cp "$(_nvim_repo_root)/home/.config/nvim/lua/config/dot-runtime.lua" "$runtime"
+unset SHDEPS_LUA_DIR SHDEPS_BIN
+for name in one two three; do
+  mkdir -p "$root/deps/a/$name"
+  : >"$root/deps/a/$name/file"
+done
+
+# The usual way: one question after the other, by the provider's own library.
+cat >"$root/home/.local/lib/shdeps/shdeps/bootstrap.lua" <<'LUA'
+return {
+  new = function()
+    return {
+      dep_root = function(name)
+        local log = assert(io.open(vim.env.LOG, "a"))
+        log:write("usual ", name, "\n")
+        log:close()
+        local path = vim.env.ROOT .. "/deps/" .. name
+        return vim.uv.fs_stat(path) and path or nil
+      end,
+      env = function() return { PATH = vim.env.ROOT .. "/bin:" .. vim.env.PATH } end,
+    }
+  end,
+}
+LUA
+
+# The program answers only once TOGETHER of them have started, so questions one
+# after the other would never be answered.
+cat >"$root/bin/shdeps" <<'SHDEPS'
+#!/usr/bin/env bash
+printf 'program %s %s\n' "$1" "$2" >>"$LOG"
+for ((i = 0; i < ${TRIES:-200}; i++)); do
+  [[ $(grep -c '^program' "$LOG") -ge $TOGETHER ]] && break
+  sleep 0.05
+done
+[[ $(grep -c '^program' "$LOG") -ge $TOGETHER ]] || exit 1
+[[ -d $ROOT/deps/$2 ]] && printf '%s\n' "$ROOT/deps/$2"
+SHDEPS
+chmod +x "$root/bin/shdeps"
+
+# Start an editor that asks for the dependencies in ASK, and print the answers.
+_start() {
+  : >"$LOG"
+  ASK=$1 TOGETHER=${2:-0} "$NVIM_TEST_BIN" -u "$root/start.lua" -i NONE -n --headless 2>&1
+}
+cat >"$root/start.lua" <<'LUA'
+local runtime
+local function finish()
+  if not vim.env.NO_SCREEN then
+    vim.api.nvim_exec_autocmds("UIEnter", {})
+    -- What is asked later does not belong to the start.
+    runtime.dep_file(vim.env.LATE or "a/late", "file")
+  end
+end
+-- Before all that can fail, so that the editor also quits after an error.
+vim.api.nvim_create_autocmd("VimEnter", {
+  callback = vim.schedule_wrap(function()
+    pcall(finish)
+    vim.cmd("qa!")
+  end),
+})
+runtime = dofile(vim.env.RUNTIME)
+local found = {}
+for name in vim.env.ASK:gmatch("%S+") do
+  local path = runtime.dep_file(name, "file")
+  found[#found + 1] = path and path:sub(#vim.env.ROOT + 2) or "none"
+end
+io.write(table.concat(found, " "))
+LUA
+_log() { sort "$LOG" | tr '\n' ';'; }
+
+echo '=== startup dependencies ==='
+
+answers="deps/a/one/file deps/a/two/file"
+_assert_eq "the first start gets its answers the usual way" "$answers" "$(_start "a/one a/two")"
+_assert_eq "one after the other" "usual a/late;usual a/one;usual a/two;" "$(_log)"
+_assert_eq "it keeps the names, but not later ones" "a/one a/two" "$(tr '\n' ' ' <"$names" | sed 's/ $//')"
+
+_assert_eq "the next start gets the same answers" "$answers" "$(_start "a/two a/one" 2 |
+  awk '{ print $2, $1 }')"
+_assert_eq "from questions side by side" "program dep-root a/one;program dep-root a/two;usual a/late;" "$(_log)"
+
+touch -t 202001010000 "$names"
+_start "a/one a/two" 2 >/dev/null
+if [[ $runtime -nt $names ]]; then
+  _pass "names that stay the same are not written again"
+else
+  _fail "names that stay the same are not written again"
+fi
+
+_assert_eq "a new dependency is found as well" "$answers deps/a/three/file" "$(_start "a/one a/two a/three" 2)"
+_assert_eq "in the usual way" "program dep-root a/one;program dep-root a/two;usual a/late;usual a/three;" "$(_log)"
+_assert_eq "and asked for with the others from then on" "a/one a/three a/two" \
+  "$(tr '\n' ' ' <"$names" | sed 's/ $//')"
+
+# An answer that is late or missing is not the last word.
+_assert_eq "a program that fails is no answer" "$answers" "$(TRIES=1 _start "a/one a/two" 99)"
+_assert_eq "so the usual way is taken" "2" "$(grep -c '^usual a/\(one\|two\)$' "$LOG")"
+
+rm -r "$root/deps/a/two"
+_assert_eq "a dependency that is gone is not found" "deps/a/one/file none" "$(_start "a/one a/two" 2)"
+
+# The file only saves time.
+printf '%s\n' 'a/one' '; touch hurt' '../../etc' '-x/y z' '' 'a/three' >"$names"
+_assert_eq "other text in the file is ignored" "deps/a/one/file deps/a/three/file" "$(_start "a/one a/three" 2)"
+_assert_eq "and never reaches the program" "program dep-root a/one;program dep-root a/three;usual a/late;" "$(_log)"
+
+printf 'a/one\na/three\n' >"$names"
+LATE=a/three _start "a/one" 2 >/dev/null
+_assert_eq "an answer that startup did not take is asked for again" \
+  "program dep-root a/one;program dep-root a/three;usual a/three;" "$(_log)"
+
+printf 'a/one\na/three\n' >"$names"
+_assert_eq "with a program of the user's choice, the usual way is taken" "deps/a/one/file deps/a/three/file" \
+  "$(SHDEPS_BIN=$root/other _start "a/one a/three")"
+_assert_eq "which knows that program" "usual a/late;usual a/one;usual a/three;" "$(_log)"
+
+rm "$names"
+mkdir "$names"
+_assert_eq "names that cannot be read do no harm" "deps/a/one/file deps/a/three/file" "$(_start "a/one a/three")"
+rmdir "$names"
+
+NO_SCREEN=1 _start "a/one a/three" >/dev/null
+_assert_file_missing "an editor without a screen keeps no names" "$names"
+
+printf 'a/one\na/three\n' >"$names"
+rm "$root/bin/shdeps"
+_assert_eq "without the program, the usual way is taken" "deps/a/one/file deps/a/three/file" \
+  "$(_start "a/one a/three")"
+
+_test_summary
