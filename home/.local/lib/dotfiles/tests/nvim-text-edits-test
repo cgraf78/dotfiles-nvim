@@ -178,7 +178,7 @@ io.write(tostring(vim.deep_equal(before, vim.api.nvim_buf_get_lines(buf, 0, -1, 
 LUA
 
 _case "each window keeps its conceallevel, and only the control fires OptionSet" \
-  "3 2 1 0 [FocusLost]" <<'LUA'
+  "3 2 2 0 [FocusLost]" <<'LUA'
 setup()
 local buf = document("markdown")
 local first = vim.api.nvim_get_current_win()
@@ -186,8 +186,13 @@ vim.cmd.split()
 vim.wo.conceallevel = 3
 vim.o.eventignore = "FocusLost"
 local fired = 0
-vim.api.nvim_create_autocmd("OptionSet", { callback = function() fired = fired + 1 end })
-vim.wo.number = true
+-- Neovim 0.11 sets another option while it applies edits.
+vim.api.nvim_create_autocmd("OptionSet", {
+  pattern = "conceallevel",
+  callback = function() fired = fired + 1 end,
+})
+vim.wo.conceallevel = 2
+vim.wo.conceallevel = 3
 local control = fired
 fired = 0
 apply(edits(40), buf, "utf-8")
