@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   shell:
-    uses: cgraf78/actions/.github/workflows/shell-ci.yml@9155d2ac34ff350ae3339ed58c26f89e0d05540e
+    uses: cgraf78/actions/.github/workflows/shell-ci.yml@0daa368807ba811b31d60bda5a7e8d363fc8710c
     with:
       # The pull request already ran macOS on the files that a merge pushes.
       macos-on-main: when-changed
@@ -65,7 +65,7 @@ jobs:
           GIT_CONFIG_VALUE_0: main
         with:
           persist-credentials: false
-      - uses: cgraf78/actions/.github/actions/verify-consumer-sync@9155d2ac34ff350ae3339ed58c26f89e0d05540e
+      - uses: cgraf78/actions/.github/actions/verify-consumer-sync@0daa368807ba811b31d60bda5a7e8d363fc8710c
 
       - name: Verify public repository and license
         env:
