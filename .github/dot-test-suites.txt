@@ -6,6 +6,7 @@ home/.local/lib/dotfiles/tests/nvim-keymaps-test
 home/.local/lib/dotfiles/tests/nvim-launchers-test
 home/.local/lib/dotfiles/tests/nvim-merges-test
 home/.local/lib/dotfiles/tests/nvim-shdeps-hooks-test
+home/.local/lib/dotfiles/tests/nvim-speed-log-test
 home/.local/lib/dotfiles/tests/nvim-static-test
 home/.local/lib/dotfiles/tests/nvim-test
 home/.local/lib/dotfiles/tests/nvim-text-edits-test

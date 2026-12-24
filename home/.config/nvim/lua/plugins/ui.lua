@@ -21,5 +21,8 @@ return {
   {
     "HiPhish/rainbow-delimiters.nvim",
     event = "BufReadPost",
+    init = function()
+      vim.g.rainbow_delimiters = { strategy = { [""] = "config.rainbow-strategy" } }
+    end,
   },
 }
