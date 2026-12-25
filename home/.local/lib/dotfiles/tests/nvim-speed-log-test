@@ -12,6 +12,7 @@
 # skip short waits that blame no code while the kernel reports that processes had
 # to wait. Not every kernel does, so a case that gives an unexpected record is
 # repeated: a fault of the recorder shows every time.
+. "$(dirname "$0")/nvim/clean-env.sh" || exit 1
 set -u
 # shellcheck source=nvim/helpers.sh
 . "${BASH_SOURCE[0]%/*}/nvim/helpers.sh" || exit 1

@@ -8,6 +8,7 @@
 #
 # Usage: nvim-keymaps-test
 
+. "$(dirname "$0")/nvim/clean-env.sh" || exit 1
 set -eo pipefail
 export NO_COLOR=1
 

@@ -7,6 +7,7 @@
 # for nvim-treesitter, and Neovim's bundled Lua parser for a compiled one: a
 # rebuild copies it into place, and a query naming an unknown node type plays
 # the part of a query written for a newer parser.
+. "$(dirname "$0")/nvim/clean-env.sh" || exit 1
 set -u
 # shellcheck source=nvim/helpers.sh
 . "${BASH_SOURCE[0]%/*}/nvim/helpers.sh" || exit 1
