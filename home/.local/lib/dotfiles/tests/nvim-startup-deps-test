@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests that startup asks shdeps for all dependencies side by side
 # (config/dot-runtime.lua), and that the answers are those of the usual way.
+. "$(dirname "$0")/nvim/clean-env.sh" || exit 1
 set -u
 # shellcheck source=nvim/helpers.sh
 . "${BASH_SOURCE[0]%/*}/nvim/helpers.sh" || exit 1

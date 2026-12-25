@@ -48,6 +48,12 @@ here defines or changes profile selection.
 
 ## Test isolation
 
+The first command of every suite loads
+`home/.local/lib/dotfiles/tests/nvim/clean-env.sh`, which starts the suite again
+with the variables listed there and no others. Add a new test switch to that
+list by its exact name, never a prefix, and never a variable that holds or names
+a credential.
+
 Suites run on a restricted PATH: only the `required_commands` in `test/run`,
 resolved from `$PREFIX/bin` (Termux), `/opt/homebrew/bin`, `/usr/local/bin`,
 `/usr/bin`, and `/bin`; `~/.local/bin` and mise shims are not visible. On

@@ -54,6 +54,7 @@ nvim_test_static() {
 nvim_test_portability() {
   local owner_root=$1 rel files findings=''
   local owner=home/.local/lib/dotfiles/tests/nvim/helpers.sh
+  local starter=home/.local/lib/dotfiles/tests/nvim/clean-env.sh
 
   # An unlistable tree (for example Git's dubious-ownership refusal in a
   # container) must fail rather than pass having scanned nothing.
@@ -68,12 +69,14 @@ nvim_test_portability() {
     case $rel in *.md | *.py | *.lua) continue ;; esac
     [[ -f $owner_root/$rel && ! -L $owner_root/$rel ]] || continue
     # The patterns are split so this check never matches its own source.
-    findings+=$(awk -v rel="$rel" -v owner="$owner" -v env_i='env'' -i' \
+    findings+=$(awk -v rel="$rel" -v owner="$owner" -v starter="$starter" -v env_i='env'' -i' \
       -v sys_path='/usr/bin'':/bin' -v marker='dot-test-portability:'' literal system PATH' '
       {
         code = $0
         sub(/^[ \t]+/, "", code)
         defines = rel == owner && code ~ /^DOT_TEST_(ENV_CLEAN|SYSTEM_PATH)=/
+        # It starts every suite, and keeps that library by itself.
+        if (rel == starter && code ~ /^exec env /) defines = 1
         if (code !~ /^#/ && !defines) {
           if (index($0, env_i)) print "\n" rel ":" NR ": clears the environment without DOT_TEST_ENV_CLEAN"
           if (index($0, sys_path) && index(previous, marker) == 0)

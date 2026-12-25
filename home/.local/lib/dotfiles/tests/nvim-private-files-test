@@ -5,6 +5,7 @@
 #
 # Every case edits a made-up token in a scratch home, then looks for it in
 # everything Neovim wrote.
+. "$(dirname "$0")/nvim/clean-env.sh" || exit 1
 set -u
 # shellcheck source=nvim/helpers.sh
 . "${BASH_SOURCE[0]%/*}/nvim/helpers.sh" || exit 1

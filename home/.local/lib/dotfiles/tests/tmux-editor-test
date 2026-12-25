@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "$0")/nvim/clean-env.sh" || exit 1
 set -u
 . "${BASH_SOURCE[0]%/*}/nvim/helpers.sh" || exit 1
 fragment=$HOME/.config/tmux/conf.d/20-editor.conf

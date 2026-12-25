@@ -6,6 +6,7 @@
 # The suite counts that work instead of measuring time, and compares every result
 # with Neovim's own function. It needs only the Markdown parser that Neovim
 # bundles.
+. "$(dirname "$0")/nvim/clean-env.sh" || exit 1
 set -u
 # shellcheck source=nvim/helpers.sh
 . "${BASH_SOURCE[0]%/*}/nvim/helpers.sh" || exit 1
