@@ -46,13 +46,20 @@ facts=""
 # `dot test` finds what a suite leaves running by these three.
 [[ $(grep -c '^DOT_OWNED_SESSION_.*=kept$' <<<"$seen") != 6 ]] || facts+=" owner"
 _assert_eq "clean start: listed variables stay and the mark does not" " listed proxy owner" "$facts"
+printf '. "%s" || exit 1\nprintf "%%s\\n" "$-"\n' "$suites/nvim/clean-env.sh" >"$probe.options"
+_assert_eq "clean start: a suite keeps the options of its shell" "e u x" \
+  "$("$BASH" -eux "$probe.options" 2>/dev/null | tail -n 1 | sed 's/[^eux]//g; s/./& /g; s/ $//')"
+# A trace must not show the login of a proxy that is left out.
+_assert_eq "clean start: a trace shows no login of a proxy" "" \
+  "$(HTTPS_PROXY=http://user:$planted@proxy.invalid "$BASH" -x "$probe.options" 2>&1 | grep -oF "$planted")"
 # Someone can still put a credential on the list by mistake.
 refused=0
 sed 's/^_clean_env_names=($/&FAKE_API_TOKEN/' "$suites/nvim/clean-env.sh" >"$probe.list"
 "$BASH" "$probe.list" >/dev/null 2>&1 || refused=$?
 _assert_eq "clean start: a credential on the list is refused" 1 "$refused"
 missing=""
-for suite in "$suites"/*-test; do
+# An installation has the suites of other repositories in the same directory.
+for suite in "$(_nvim_repo_root)"/home/.local/lib/dotfiles/tests/*-test; do
   # shellcheck disable=SC2016 # the text of the command, not its result
   [[ $(awk '!/^#/ && !/^[[:space:]]*$/ { print; exit }' "$suite") == '. "$(dirname "$0")/nvim/clean-env.sh" || exit 1' ]] || missing+=" ${suite##*/}"
 done

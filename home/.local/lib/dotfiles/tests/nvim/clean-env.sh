@@ -47,11 +47,13 @@ _clean_env_names=(
   DOT_OWNED_SESSION_BOUNDARY_V1 DOT_OWNED_SESSION_CONTROL_FDS_V1
   DOT_OWNED_SESSION_LEASE_FDS_V1
   # What test/run adds, and the switches of these tests.
+  NVIM_DOCTOR_CASE_DEADLINE NVIM_DOCTOR_PROBE_TIMEOUT
   NVIM_STARTUP_BUDGET_SECONDS NVIM_TEST_BIN NVIM_TEST_CACHE_HOME
   NVIM_TEST_DATA_HOME NVIM_TEST_GRAPH_INVENTORY NVIM_TEST_GRAPH_MARKER
   NVIM_TEST_REUSE NVIM_TEST_STATE_HOME SSH_CONNECTION
   # The way to GitHub, from which nvim-test clones the plugins.
-  HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy
+  ALL_PROXY HTTP_PROXY HTTPS_PROXY NO_PROXY all_proxy http_proxy https_proxy
+  no_proxy
 )
 
 # Collects `NAME=value` arguments for `env -i` in _clean_env.
@@ -62,7 +64,7 @@ _clean_env_collect() {
   _clean_env=("TEST_ENV_CLEAN_PID=$$")
   for name in "${_clean_env_names[@]}"; do
     case "$name" in
-      *TOKEN* | *KEY* | *SECRET* | *CREDENTIAL* | *PASS* | *AUTH*)
+      *TOKEN* | *KEY* | *SECRET* | *CREDENTIAL* | *PASS* | *AUTH* | *_PAT | *NETRC*)
         printf 'clean-env.sh: %s looks like a credential\n' "$name" >&2
         return 1
         ;;
@@ -86,10 +88,14 @@ _clean_env_collect() {
 }
 
 if [[ "${TEST_ENV_CLEAN_PID:-}" != "$$" ]]; then
+  # The options of `bash -eux SUITE` belong to the suite.
+  _clean_env_options=$-
+  _clean_env_options=${_clean_env_options//[!eux]/}
+  # A trace would print the address of a proxy, with its login.
+  { set +x; } 2>/dev/null
   _clean_env_collect || exit 1
-  [[ $- != *x* ]] || set -- -x "$0" "$@"
-  [[ $- == *x* ]] || set -- "$0" "$@"
-  exec env -i "${_clean_env[@]}" "$BASH" "$@" || exit
+  exec env -i "${_clean_env[@]}" "$BASH" \
+    ${_clean_env_options:+"-$_clean_env_options"} "$0" "$@" || exit
 fi
 unset TEST_ENV_CLEAN_PID _clean_env _clean_env_names
 unset -f _clean_env_collect
