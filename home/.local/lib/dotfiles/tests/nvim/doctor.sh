@@ -499,7 +499,7 @@ end })'
   _nvim_doctor_case "$case_dir"
   record=$(_nvim_doctor_record "nvim treesitter queries do not fit")
   _assert_contains "nvim doctor queries: fails naming the broken query and the repair" \
-    $'fail\tlua/folds; run dot update' "$record"
+    $'fail\tlua/folds; run dot update -f' "$record"
   _assert_contains "nvim doctor queries: gives Neovim's reason" "unknown_node" "$record"
   _assert_eq "nvim doctor queries: a broken query is not a startup error" $'ok\t' \
     "$(_nvim_doctor_record "nvim config loads")"

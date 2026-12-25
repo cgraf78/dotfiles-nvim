@@ -4,5 +4,7 @@ set -u
 . "${BASH_SOURCE[0]%/*}/nvim/helpers.sh" || exit 1
 . "${BASH_SOURCE[0]%/*}/nvim/load-merge-api.sh"
 . "${BASH_SOURCE[0]%/*}/nvim/merges.sh"
+. "${BASH_SOURCE[0]%/*}/nvim/update-interval.sh"
 nvim_test_merges
+nvim_test_update_interval
 nvim_test_finish

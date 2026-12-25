@@ -7,9 +7,13 @@
 # can load the changing runtime files.
 #
 # Updating nvim-treesitter changes its queries at once but not the compiled
-# parsers they must match, so every run also rebuilds outdated parsers and waits
+# parsers they must match, so every update also rebuilds outdated parsers and waits
 # for them. That covers parsers an earlier failed run left behind. When a rebuild
 # fails and the new queries need it, the plugin goes back to its old commit.
+#
+# Asking every plugin's server for news takes seconds, and cron starts an update
+# every half hour. So after a complete run the hook does it again only after a
+# day, or as soon as something it depends on has changed.
 
 _nvim_lazy_process_start() {
   LC_ALL=C TZ=UTC0 ps -o lstart= -p "$1" 2>/dev/null
@@ -201,13 +205,98 @@ _nvim_idle() {
 # the hook too, since Neovim would otherwise go on and exit with success.
 _NVIM_UPDATE_PLUGINS='lua local ok, update = pcall(require, "config.lazy-update"); if ok then update.run() else print(update) vim.cmd("cquit") end'
 
+# A complete run counts for a day. Cron does not start on the second, so with the
+# full 24 hours each day's run would come one slot later than the last.
+_NVIM_UPDATE_INTERVAL=$((24 * 3600 - 600))
+
+# Whether somebody asked for a full run. `dot update --cron --force`, the form
+# that cron uses, also sets both variables; so does `dot update --quiet --force`.
+_nvim_update_forced() {
+  case "${DOT_FORCE:-0}" in *[!0]*) ;; *) return 1 ;; esac
+  case "${DOT_QUIET:-0}" in *[!0]*) return 1 ;; esac
+}
+
+# Print what an update reads before it starts: CONFIG_DIR [FIND_TEST...]. That is
+# the Neovim version, this hook, and the configuration. The tests narrow down the
+# configuration files. Fails when something cannot be read.
+_nvim_update_inputs() {
+  local config="$1" files
+  shift
+  NVIM_LAUNCHER_FORCE_NEW=1 nvim --version 2>/dev/null || return 1
+  files=$(find -L "$config" -type f \( -name '*.lua' -o -name '*.json' -o -name '*.vim' \) \
+    ${@+"$@"} 2>/dev/null) || return 1
+  files=$(printf '%s\n' "${BASH_SOURCE[0]}" "$files" | LC_ALL=C sort)
+  printf '%s\n' "$files"
+  printf '%s\n' "$files" | git hash-object --no-filters --stdin-paths 2>/dev/null
+}
+
+# Print what the result of an update depends on: CONFIG_DIR LAZY_ROOT. Those are
+# its inputs with the lock file, the commit of each plugin folder, and the
+# revision of each parser, so one that is missing, new, or moved shows too. The
+# lock file alone does not tell: it also lists disabled plugins, which have no
+# folder. Fails when something cannot be read, so that the update runs.
+_nvim_update_key() {
+  local root="$2" site="${2%/*}/site" item head git_ref revision
+  _nvim_update_inputs "$1" || return 1
+  for item in "$root"/*/; do
+    item=${item%/}
+    [[ "$item" != *.update.lock ]] || continue
+    head=""
+    { read -r head <"$item/.git/HEAD"; } 2>/dev/null || return 1
+    if [[ "$head" == "ref: "* ]]; then
+      git_ref=${head#ref: }
+      head=""
+      { read -r head <"$item/.git/$git_ref"; } 2>/dev/null ||
+        head=$(git -C "$item" rev-parse --verify --quiet HEAD 2>/dev/null) || return 1
+    fi
+    printf '%s %s\n' "${item##*/}" "$head"
+  done
+  # The same files by which treesitter-sync.lua finds outdated parsers. They end
+  # without a newline, for which `read` reports a failure.
+  for item in "$site"/parser/*; do
+    [[ -e "$item" ]] || continue
+    item=${item##*/}
+    revision=""
+    { read -r revision <"$site/parser-info/${item%.*}.revision"; } 2>/dev/null || :
+    printf '%s %s\n' "$item" "$revision"
+  done
+}
+
+# Whether the last complete update still counts: STAMP CONFIG_DIR LAZY_ROOT.
+_nvim_update_is_recent() {
+  local stamp="$1" started now key recorded
+  _nvim_update_forced && return 1
+  { read -r started <"$stamp"; } 2>/dev/null || return 1
+  [[ "$started" =~ ^[1-9][0-9]{0,11}$ ]] || return 1
+  now=$(date +%s) || return 1
+  ((now >= started && now - started < _NVIM_UPDATE_INTERVAL)) || return 1
+  recorded=$(tail -n +2 "$stamp") || return 1
+  key=$(_nvim_update_key "$2" "$3") || return 1
+  [[ -n "$key" && "$key" == "$recorded" ]]
+}
+
+# Record a complete update: STAMP CONFIG_DIR LAZY_ROOT STARTED. Without the record
+# the next run does all of it again, so a failure here is no error.
+_nvim_update_record() {
+  local stamp="$1" key temp
+  key=$(_nvim_update_key "$2" "$3") || return 0
+  temp=$(mktemp "$stamp.tmp.XXXXXX" 2>/dev/null) || return 0
+  if printf '%s\n%s\n' "$4" "$key" >"$temp" 2>/dev/null && mv -f "$temp" "$stamp" 2>/dev/null; then
+    return 0
+  fi
+  rm -f "$temp"
+}
+
 # Rebuild outdated Tree-sitter parsers: PLUGIN_DIR SITE_DIR PREVIOUS LOCKED_AT.
 # PREVIOUS is the plugin's commit before this update, or empty. LOCKED_AT is
 # $SECONDS when the lock was taken: editors give up waiting on it after 300 s, so
-# a slow plugin update leaves less time for rebuilding.
+# a slow plugin update leaves less time for rebuilding. Sets
+# _nvim_treesitter_done to 1 when every parser fits: a rebuild that failed but can
+# wait only prints a message, and the next run has to try again.
 _nvim_treesitter_sync() {
   local plugin="$1" site="$2" previous="$3" budget=$((270 - (SECONDS - $4)))
   local script message rc=0
+  _nvim_treesitter_done=1
   script="$HOME/.config/nvim/lua/config/treesitter-sync.lua"
 
   [[ -r "$script" && -d "$plugin" && -d "$site" ]] || return 0
@@ -216,6 +305,7 @@ _nvim_treesitter_sync() {
   message=$(NVIM_LAUNCHER_FORCE_NEW=1 \
     NVIM_TREESITTER_SYNC_TIMEOUT="${NVIM_TREESITTER_SYNC_TIMEOUT:-$budget}" nvim --clean --headless -l "$script" \
     "$plugin" "$site" ${previous:+"$previous"}) || rc=$?
+  [[ "$rc" -eq 0 && -z "$message" ]] || _nvim_treesitter_done=0
   if [[ "$rc" -ne 0 ]]; then
     dot_hook_warn "  Tree-sitter: ${message:-parser rebuild exited with status $rc}"
   elif [[ -n "$message" ]]; then
@@ -232,7 +322,7 @@ merge() {
   # unattended desktop/server update during Android bootstrap is not portable.
   dot_hook_platform_match android && return 0
   local config="$HOME/.config/nvim/init.lua" data lazy lock nvim_rc
-  local treesitter previous locked_at
+  local treesitter previous locked_at stamp started inputs
 
   [[ -r "$config" ]] || return 0
   command -v pgrep >/dev/null 2>&1 || return 0
@@ -243,6 +333,8 @@ merge() {
   [[ "$data" = /* ]] || data="$HOME/.local/share"
   lazy="$data/nvim/lazy/lazy.nvim"
   [[ -d "$lazy" ]] || return 0
+  stamp="$lazy.updated"
+  ! _nvim_update_is_recent "$stamp" "${config%/*}" "${lazy%/*}" || return 0
   lock="$lazy.update.lock"
   _nvim_lazy_lock_acquire "$lock" || return 0
   locked_at=$SECONDS
@@ -256,6 +348,11 @@ merge() {
   fi
 
   dot_hook_log "  Neovim"
+  # A run that fails or is killed must not leave an older record behind.
+  rm -rf "$stamp" "$stamp".tmp.*
+  started=$(date +%s) || started=""
+  # Neovim rewrites its two state files, lazy-lock.json and lazyvim.json, itself.
+  inputs=$(_nvim_update_inputs "${config%/*}" ! -name 'lazy*.json') || inputs=""
   treesitter="$data/nvim/lazy/nvim-treesitter"
   previous=$(git -C "$treesitter" rev-parse HEAD 2>/dev/null) || previous=""
   nvim_rc=0
@@ -264,6 +361,11 @@ merge() {
     "+$_NVIM_UPDATE_PLUGINS" \
     '+qa' || nvim_rc=$?
   _nvim_treesitter_sync "$treesitter" "$data/nvim/site" "$previous" "$locked_at" || nvim_rc=$?
+  # Neovim may have read a file before somebody changed it during the update.
+  if [[ "$nvim_rc" -eq 0 && "$_nvim_treesitter_done" -eq 1 && -n "$started" && -n "$inputs" &&
+    "$inputs" == "$(_nvim_update_inputs "${config%/*}" ! -name 'lazy*.json')" ]]; then
+    _nvim_update_record "$stamp" "${config%/*}" "${lazy%/*}" "$started"
+  fi
   _nvim_lazy_lock_release
   trap - EXIT HUP INT QUIT TERM
   return "$nvim_rc"

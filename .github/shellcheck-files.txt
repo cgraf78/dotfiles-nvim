@@ -41,4 +41,5 @@ program	home/.local/lib/dotfiles/tests/nvim/helpers.sh
 program	home/.local/lib/dotfiles/tests/nvim/launchers.sh
 program	home/.local/lib/dotfiles/tests/nvim/load-merge-api.sh
 program	home/.local/lib/dotfiles/tests/nvim/merges.sh
+program	home/.local/lib/dotfiles/tests/nvim/update-interval.sh
 program	home/.local/lib/dotfiles/tests/nvim/static.sh

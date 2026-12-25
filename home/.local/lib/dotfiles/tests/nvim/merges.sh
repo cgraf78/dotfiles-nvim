@@ -40,6 +40,7 @@ nvim_test_merges() {
   {
     printf '#!%s\n' "${BASH:-$(command -v bash)}"
     cat <<'NVIM'
+[ "$1" != --version ] || { echo 'NVIM v0.0.0'; exit 0; }
 [ -z "${DOT_TEST_NVIM_LOCK:-}" ] || [ -d "$DOT_TEST_NVIM_LOCK" ] || exit 88
 printf '%s\n' "$*" >>"$DOT_TEST_NVIM_LOG"
 NVIM
