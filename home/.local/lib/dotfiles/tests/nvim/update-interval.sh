@@ -110,6 +110,17 @@ NVIM
   _assert_eq "update interval: DOT_FORCE=0 forces nothing" skip "$(_decide DOT_FORCE=0)"
   _assert_eq "update interval: DOT_QUIET=0 is a manual update" full "$(_decide DOT_FORCE=1 DOT_QUIET=0)"
 
+  # Shdeps installs from a folder when the host cannot reach GitHub.
+  _age_record $((48 * 3600))
+  _assert_eq "update interval: without GitHub nothing is asked, also when it is due" skip \
+    "$(_run_update SHDEPS_RELEASE_DIR=/folder)"
+  _assert_eq "update interval: nor by a forced update" skip \
+    "$(_run_update SHDEPS_RELEASE_DIR=/folder DOT_FORCE=1)"
+  _assert_eq "update interval: an empty folder setting changes nothing" full \
+    "$(_run_update SHDEPS_RELEASE_DIR=)"
+  _age_record $((48 * 3600))
+  _assert_eq "update interval: the next update with GitHub is a full one" full "$(_run_update)"
+
   _age_record $((23 * 3600))
   _assert_eq "update interval: a record of 23 hours still counts" skip "$(_decide)"
   # Cron comes a few seconds early or late.
