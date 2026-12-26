@@ -1,11 +1,16 @@
 # Neovim Shdeps hook
 
 The Neovim hook reserves the public `~/.local/bin/nvim` path for the
-editor-aware launcher. On Linux it installs the version that `neovim-build.lock`
-names into a folder of its own below `$(shdeps_install_dir)/neovim/versions`. The
-merge hook `nvim.sh` then lets the launcher start it. Homebrew and Termux bring
-their own version, and the hook links it at
-`$(shdeps_install_dir)/neovim/neovim/bin/nvim`.
+editor-aware launcher. It installs the version that `neovim-build.lock` names into
+a folder of its own below `$(shdeps_install_dir)/neovim/versions`. The merge hook
+`nvim.sh` then lets the launcher start it. Termux brings its own version, and the
+hook links it at `$(shdeps_install_dir)/neovim/neovim/bin/nvim`.
+
+A Mac with Santa refuses a program that nobody has approved, and shows a dialog. So
+both hooks and `dot doctor` ask Santa before they start a version (`start.sh`). A
+refused one stays in its folder until it is approved, and Homebrew's Neovim or the
+version before goes on. When Santa gives no answer, nothing is started and nothing
+changes.
 
 ## What the checksums in `neovim-build.lock` prove
 

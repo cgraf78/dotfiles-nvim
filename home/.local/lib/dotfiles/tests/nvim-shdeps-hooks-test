@@ -33,57 +33,11 @@ done
 . "$HOME/.config/shdeps/hooks.d/neovim/neovim.sh"
 
 nvim_home=$(_tmpdir)
-nvim_bin=$(_tmpdir)
-nvim_brew=$(_mock_bin)
-nvim_brew_prefix=$(_tmpdir)
 nvim_calls=$(_tmpdir)/calls.log
-mkdir -p "$nvim_brew_prefix/bin"
-cat >"$nvim_brew_prefix/bin/nvim" <<'EOF'
-#!/usr/bin/env bash
-printf '%s\n' 'NVIM v0.12.0'
-EOF
-chmod +x "$nvim_brew_prefix/bin/nvim"
-cat >"$nvim_brew/brew" <<'EOF'
-#!/usr/bin/env bash
-case "$*" in
-  "list neovim") exit 0 ;;
-  "--prefix neovim") printf '%s\n' "$NVIM_TEST_BREW_PREFIX" ;;
-  *) exit 1 ;;
-esac
-EOF
-chmod +x "$nvim_brew/brew"
-
 # shellcheck disable=SC2329 # Hook calls this public Shdeps API by name.
 shdeps_install_dir() { echo "$nvim_home"; }
 # shellcheck disable=SC2329 # Hook calls this public Shdeps API by name.
-shdeps_bin_dir() { echo "$nvim_bin"; }
-# shellcheck disable=SC2329 # Hook calls this public Shdeps API by name.
 shdeps_reinstall() { return 1; }
-# shellcheck disable=SC2329 # Hook calls this public Shdeps API by name.
-shdeps_platform_match() { [[ "${1:-}" == macos ]]; }
-# shellcheck disable=SC2329 # Hook calls this public Shdeps API by name.
-shdeps_pkg_install_for_mgr() {
-  printf 'pkg:%s\n' "$*" >>"$nvim_calls"
-  return 0
-}
-PATH="$nvim_brew:$DOT_TEST_SYSTEM_PATH" NVIM_TEST_BREW_PREFIX="$nvim_brew_prefix" \
-  install "neovim/neovim"
-if [[ -L "$nvim_home/neovim/neovim/bin/nvim" ]]; then
-  _pass "neovim: brew install exposes real binary behind launcher"
-else
-  _fail "neovim: brew install exposes real binary behind launcher"
-fi
-_assert_eq "neovim: brew real binary points at Homebrew nvim" \
-  "$nvim_brew_prefix/bin/nvim" "$(readlink "$nvim_home/neovim/neovim/bin/nvim")"
-_assert_file_missing "neovim: brew install leaves public launcher path alone" \
-  "$nvim_bin/nvim"
-if exists "neovim/neovim"; then
-  _pass "neovim: real binary satisfies exists check"
-else
-  _fail "neovim: real binary satisfies exists check"
-fi
-_assert_eq "neovim: version comes from real binary" "v0.12.0" \
-  "$(version "neovim/neovim")"
 
 nvim_termux_prefix=$(_tmpdir)
 mkdir -p "$nvim_termux_prefix/bin"
@@ -116,14 +70,26 @@ _assert_eq "neovim: the lock has a checksum for each system" \
   "$(awk 'NR > 1 && NF == 2 && length($2) == 64 && $2 !~ /[^0-9a-f]/ { print $1 }' \
     "$HOME/.config/shdeps/hooks.d/neovim/neovim-build.lock" | LC_ALL=C sort | tr '\n' ' ')"
 
-# Termux says `Linux` as well, and has no pinned version.
-if [[ "$(uname -s)" != Linux || ${PREFIX_BEFORE:-} == *com.termux*/usr ]]; then
-  echo "skipped: other systems leave the version to their package manager"
+if [[ ${PREFIX_BEFORE:-} == *com.termux*/usr ]]; then
+  echo "skipped: Termux leaves the version to its package manager"
   nvim_test_finish
 fi
 
 pin_hook=$(_tmpdir)
-cp "$HOME/.config/shdeps/hooks.d/neovim/neovim.sh" "$pin_hook/neovim.sh"
+cp "$HOME/.config/shdeps/hooks.d/neovim/"{neovim,start}.sh "$pin_hook/"
+# These tests decide about the system themselves, also when they run on a Mac.
+OSTYPE=linux-gnu
+# The option of `mv` for a link in the place of the target, on the system that runs the
+# test and not on the one it plays.
+mv() {
+  if [[ "$1" != -f[hT] ]]; then
+    command mv "$@"
+  elif [[ -d /proc/self ]]; then
+    command mv -fT "$2" "$3"
+  else
+    command mv -fh "$2" "$3"
+  fi
+}
 build=linux-x86_64
 machine=x86_64
 # shellcheck disable=SC2329 # The hook calls it.
@@ -164,8 +130,8 @@ _release() {
 }
 _pin() {
   local sum
-  sum=$(sha256sum <"$releases/$1/nvim-$build.tar.gz")
-  printf '%s neovim/neovim %s\n%s %s\n' "$1" "$1" "$build" "${2:-${sum%% *}}" >"$pin_hook/neovim-build.lock"
+  sum=$(_neovim_sha256 "$releases/$1/nvim-$build.tar.gz")
+  printf '%s neovim/neovim %s\n%s %s\n' "$1" "$1" "$build" "${2:-$sum}" >"$pin_hook/neovim-build.lock"
 }
 _fixture() {
   nvim_home=$(_tmpdir)
@@ -302,6 +268,123 @@ _fixture
 _pin v0.1.0
 _assert_eq "neovim: an ARM machine gets its build" "installed v0.1.0" "$(_converge)"
 _assert_contains "neovim: with its file" "/nvim-linux-arm64.tar.gz" "$(cat "$nvim_calls")"
+build=linux-x86_64
+machine=x86_64
+
+echo "=== neovim pin: a Mac ==="
+OSTYPE=darwin25
+build=macos-arm64
+machine=arm64
+for release in v0.1.0 v0.2.0; do _release "$release"; done
+tools=$(_mock_bin)
+cat >"$tools/santactl" <<'EOF'
+#!/bin/sh
+[ "$1 $2 $3" = 'fileinfo --key Expected Decision' ] || exit 1
+echo "santa $4" >>"${0%/*}/asked"
+# After how many answers how many are missing.
+if [ -s "${0%/*}/silent" ]; then
+  read -r after missing <"${0%/*}/silent"
+  if [ "$after" -gt 0 ]; then
+    echo "$((after - 1)) $missing" >"${0%/*}/silent"
+  elif [ "$missing" -gt 0 ]; then
+    echo "0 $((missing - 1))" >"${0%/*}/silent"
+    exit
+  fi
+fi
+version=$(sed -n 's/^echo "NVIM \(v[0-9.]*\)"$/\1/p' "$4")
+if grep -qxF "$version" "${0%/*}/refuse" 2>/dev/null; then echo 'Blocked (Unknown, Lockdown mode)'; else echo 'Allowed by rule'; fi
+EOF
+cat >"$tools/brew" <<'EOF'
+#!/bin/sh
+echo "brew $*" >>"${0%/*}/asked"
+case "$*" in
+  "list neovim") exit 1 ;;
+  "--prefix neovim") echo "${0%/*}/homebrew" ;;
+esac
+EOF
+mkdir -p "$tools/homebrew/bin"
+printf '#!/bin/sh\necho "NVIM v0.0.5"\n' >"$tools/homebrew/bin/nvim"
+chmod +x "$tools/santactl" "$tools/brew" "$tools/homebrew/bin/nvim"
+PATH=$tools:$PATH
+_fixture
+_pin v0.1.0
+_assert_eq "neovim: a new Mac gets the pinned version" "installed v0.1.0" "$(_converge)"
+_assert_contains "neovim: with its file" "/nvim-macos-arm64.tar.gz" "$(cat "$nvim_calls")"
+_assert_not_contains "neovim: and does not need Homebrew" brew "$(cat "$tools/asked")"
+echo v0.2.0 >"$tools/refuse"
+_pin v0.2.0
+_assert_eq "neovim: a refused version is put beside the old one" "installed v0.1.0" "$(_converge)"
+_assert_eq "neovim: and waits there" "current v0.1.0 v0.2.0 " "$(_folders)"
+: >"$nvim_calls"
+_assert_eq "neovim: another update does not download it again" "kept v0.1.0 " "$(_converge) $(cat "$nvim_calls")"
+rm "$tools/refuse"
+_assert_eq "neovim: until it is approved" "kept v0.2.0" "$(_converge)"
+echo v0.2.0 >"$tools/refuse"
+_fixture
+: >"$nvim_calls"
+_assert_eq "neovim: a new Mac that refuses it" "installed v0.0.5" "$(_converge)"
+_assert_contains "neovim: gets Homebrew's" "pkg:brew:neovim" "$(cat "$nvim_calls")"
+_assert_eq "neovim: which starts" homebrew "$(readlink "$root/versions/current")"
+_assert_eq "neovim: and stays while the other one waits" "kept v0.0.5" "$(_converge)"
+: >"$nvim_calls"
+rm "$tools/homebrew/bin/nvim"
+_assert_contains "neovim: without Homebrew's, it says what is missing" failed "$(_converge)"
+_assert_contains "neovim: in one line" "v0.2.0 waits for its approval" "$(cat "$nvim_calls")"
+_assert_not_contains "neovim: and downloads nothing again" "curl " "$(cat "$nvim_calls")"
+rm "$tools/refuse"
+_assert_eq "neovim: after the approval it is there" "kept v0.2.0" "$(_converge)"
+ln -sfn v0.2.0 "$root/versions/current"
+echo v0.2.0 >"$tools/refuse"
+printf '#!/bin/sh\necho "NVIM v0.0.5"\n' >"$tools/homebrew/bin/nvim"
+chmod +x "$tools/homebrew/bin/nvim"
+_assert_eq "neovim: when the approval is taken back" "installed v0.0.5" "$(_converge)"
+_assert_eq "neovim: Homebrew's takes over" homebrew "$(readlink "$root/versions/current")"
+rm "$tools/refuse"
+# Santa can be busy for a moment, and each question can hit it. That changes nothing.
+_silent() {
+  local after missing before
+  for missing in "0 1" "0 2" "0 3" "0 4" "0 5" "0 6" "0 7" "1 1" "1 2" "1 3" "1 4" "2 1" "2 2" "2 3" "3 3"; do
+    after=${missing% *}
+    missing=${missing#* }
+    before="$(readlink "$root/versions/current") $(_folders)"
+    # An editor runs from this folder, so it must not even be replaced by the same version.
+    touch "$root/versions/$2/same-folder"
+    : >"$nvim_calls"
+    echo "$after $missing" >"$tools/silent"
+    _assert_contains "neovim: $1: $missing missing answers after $after keep it" kept "$(_converge)"
+    _assert_eq "neovim: $1: and every folder and link" "$before" \
+      "$(readlink "$root/versions/current") $(_folders)"
+    _assert_eq "neovim: $1: and the folder is the same" "$root/versions/$2/same-folder" \
+      "$(find "$root/versions/$2" -name same-folder)"
+    rm -f "$root/versions/$2/same-folder"
+    _assert_eq "neovim: $1: without a download or a package" "" "$(cat "$nvim_calls")"
+  done
+  rm "$tools/silent"
+}
+_fixture
+_pin v0.1.0
+_converge >/dev/null
+_silent "the version in use" v0.1.0
+echo v0.2.0 >"$tools/refuse"
+_pin v0.2.0
+_converge >/dev/null
+_silent "beside a refused one" v0.2.0
+_silent "beside the one in use" v0.1.0
+# shdeps update --reinstall does not ask whether it is there.
+: >"$nvim_calls"
+install neovim/neovim
+_assert_eq "neovim: a forced installation of a refused one changes nothing" "v0.1.0 " \
+  "$(readlink "$root/versions/current") $(cat "$nvim_calls")"
+rm "$tools/refuse"
+_fixture
+: >"$nvim_calls"
+echo 0 9 >"$tools/silent"
+_assert_contains "neovim: a new Mac without an answer waits" failed "$(_converge)"
+_assert_contains "neovim: and says so" "v0.2.0 waits: Santa did not say" "$(cat "$nvim_calls")"
+_assert_not_contains "neovim: without Homebrew's" pkg: "$(cat "$nvim_calls")"
+rm "$tools/silent"
+_assert_eq "neovim: until the answer comes" "kept v0.2.0" "$(_converge)"
+OSTYPE=linux-gnu
 build=linux-x86_64
 machine=x86_64
 
