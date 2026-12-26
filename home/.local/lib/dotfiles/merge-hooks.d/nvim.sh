@@ -179,6 +179,91 @@ _nvim_lazy_lock_acquire() {
   return 1
 }
 
+# Give the installed Neovim a folder of its own: ROOT/versions/VERSION. An update
+# replaces ROOT/neovim, and an editor that runs from it would then load runtime
+# files of another version. The copies are hard links and take no space until the
+# original is gone. The launcher starts the version that the link `current` names.
+# A new one waits as `next`, because an editor must not start with plugins and
+# parsers of the version before while another one keeps them from being updated.
+# Homebrew and Termux keep versions their own way; what they installed is a link
+# here.
+_nvim_version_publish() {
+  local root="$1" installed="$1/neovim/bin/nvim" versions="$1/versions" version new
+  [[ "$OSTYPE" == linux* && -f "$installed" && ! -L "$installed" ]] || return 0
+
+  version=$("$installed" --version 2>/dev/null) || version=""
+  version=${version%%$'\n'*}
+  version=${version#NVIM }
+  if [[ ! "$version" =~ ^v[0-9][0-9A-Za-z.+-]*$ ]]; then
+    dot_hook_warn "  Neovim: the installed version does not start; keeping the one before"
+    return 0
+  fi
+  # A folder appears complete or not at all, and an editor may run from it. So one
+  # that is there never changes.
+  if [[ ! -d "$versions/$version" ]]; then
+    # Updates run one at a time, so a leftover with this name is from a killed one.
+    new="$versions/.new"
+    rm -rf "$new" && mkdir -p "$new" || return 1
+    cp -al "$root/neovim/." "$new/" 2>/dev/null || cp -a "$root/neovim/." "$new/" || return 1
+    mv -T "$new" "$versions/$version" || return 1
+  fi
+  if [[ "$(readlink "$versions/current")" == "$version" ]]; then
+    rm -f "$versions/next" || return 1
+  else
+    ln -sfn "$version" "$versions/next" || return 1
+    [[ -d "$versions/current" ]] || _nvim_version_use "$root" || return 1
+  fi
+}
+
+# Let the launcher start the version that waits, if any, and remove old ones. ROOT
+_nvim_version_use() {
+  local versions="$1/versions"
+  [[ -d "$versions" ]] || return 0
+  if [[ -L "$versions/next" ]]; then
+    # The time of a folder says since when it is in use, by which versions stay.
+    # `touch` of uutils does not set it to now.
+    mkdir -p "$versions/next/.used" && rmdir "$versions/next/.used" || return 1
+    mv -T "$versions/next" "$versions/current" || return 1
+  fi
+  _nvim_version_prune "$versions"
+}
+
+# Keep the last two versions in use, the one that the user stays on, and each that
+# an editor runs from. FOLDER
+_nvim_version_prune() {
+  local versions version other newer kept="" process name exe stay
+  # As the system names the program of a process, also when HOME is a link.
+  versions=$(cd "$1" && pwd -P) || return 1
+  [[ ! -r "$HOME/.config/nvim/keep-version" ]] || read -r kept <"$HOME/.config/nvim/keep-version" || :
+  if [[ -n "$kept" && ! -d "$versions/$kept" && ! -d "$versions/v$kept" ]]; then
+    dot_hook_warn "  Neovim: keep-version names $kept, which is not here; using the current version"
+  fi
+  stay=" $kept v$kept "
+
+  for process in /proc/[0-9]*; do
+    { read -r name <"$process/comm"; } 2>/dev/null && [[ "$name" == nvim ]] || continue
+    if exe=$(readlink "$process/exe"); then
+      exe=${exe%/bin/nvim}
+      [[ "$exe" != "$versions"/* ]] || stay+="${exe##*/} "
+    elif { read -r -d '' exe <"$process/cmdline"; } 2>/dev/null; then
+      # An editor of another account may run from here. A later update tells. One
+      # that has ended and waits for its parent has no command line.
+      return 0
+    fi
+  done
+  # In two steps, so that a killed update leaves no half folder that looks complete.
+  rm -rf "$versions/.old" || return 1
+  for version in "$versions"/*; do
+    [[ -d "$version" && ! -L "$version" && "$stay" != *" ${version##*/} "* ]] || continue
+    newer=0
+    for other in "$versions"/*; do
+      [[ -L "$other" || ! "$other" -nt "$version" ]] || newer=$((newer + 1))
+    done
+    ((newer >= 2)) || continue
+    mv -T "$version" "$versions/.old" && rm -rf "$versions/.old" || return 1
+  done
+}
+
 # Whether the plugin tree is free to change: true only when it is certain that no
 # editor runs. A defunct nvim has exited and holds no files; it only waits for
 # its parent to collect it, which a long-lived parent may not do for hours. Other
@@ -321,12 +406,22 @@ merge() {
   # Termux owns Neovim through its native package path. Running Lazy's
   # unattended desktop/server update during Android bootstrap is not portable.
   dot_hook_platform_match android && return 0
+  local root="$HOME/.local/share/neovim"
   local config="$HOME/.config/nvim/init.lua" data lazy lock nvim_rc
   local treesitter previous locked_at stamp started inputs
 
-  [[ -r "$config" ]] || return 0
+  _nvim_version_publish "$root" ||
+    dot_hook_warn "  Neovim: the installed version could not be made ready"
   command -v pgrep >/dev/null 2>&1 || return 0
-  _nvim_idle || return 0
+  if ! _nvim_idle; then
+    [[ ! -L "$root/versions/next" || -s "$HOME/.config/nvim/keep-version" ]] ||
+      dot_hook_log "  Neovim: $(readlink "$root/versions/next") starts after an update while no editor is open"
+    return 0
+  fi
+  # Now, so that this version updates its plugins and parsers below.
+  _nvim_version_use "$root" ||
+    dot_hook_warn "  Neovim: the installed version could not be made ready"
+  [[ -r "$config" ]] || return 0
 
   # Match Neovim's stdpath defaults while rejecting relative XDG values.
   data="${XDG_DATA_HOME:-}"

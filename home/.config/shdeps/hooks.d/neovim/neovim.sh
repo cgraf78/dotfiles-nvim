@@ -105,7 +105,8 @@ install() {
 }
 
 uninstall() {
-  # Only remove the private real-binary tree. The public ~/.local/bin/nvim
-  # launcher belongs to dotfiles and must survive dependency cleanup.
-  rm -rf "$(shdeps_install_dir)/neovim/neovim"
+  # Only remove the private real-binary tree and its versions. The public
+  # ~/.local/bin/nvim launcher belongs to dotfiles and must survive dependency
+  # cleanup.
+  rm -rf "$(shdeps_install_dir)/neovim/neovim" "$(shdeps_install_dir)/neovim/versions"
 }
