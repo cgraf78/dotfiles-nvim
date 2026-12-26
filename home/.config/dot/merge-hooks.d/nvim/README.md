@@ -19,7 +19,9 @@ calls it like that; delete the record to force a run there.
 The hook skips a host without `~/.config/nvim/init.lua`, an installed Lazy
 runtime, a usable `nvim` command, or `pgrep` for safe process inspection. It
 also skips while one of this user's Neovim processes is active, ignoring defunct
-ones. When it runs, an atomic lock next
+ones. With `SHDEPS_RELEASE_DIR` set, Shdeps installs from a local folder because
+the host cannot reach GitHub; the hook then leaves plugins and parsers as they
+are, also with `-f`, and records nothing. When it runs, an atomic lock next
 to Lazy's shared data tree makes new interactive Neovim processes wait before
 loading Lazy, preventing a check-then-act race even when their XDG state homes
 differ. A later `dot update` reclaims a lock only after atomically claiming its

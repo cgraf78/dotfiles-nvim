@@ -333,6 +333,9 @@ merge() {
   [[ "$data" = /* ]] || data="$HOME/.local/share"
   lazy="$data/nvim/lazy/lazy.nvim"
   [[ -d "$lazy" ]] || return 0
+  # Shdeps installs from a local folder where GitHub is out of reach. Plugins and
+  # parsers come from GitHub as well, so each request would fail or hang.
+  [[ -z "${SHDEPS_RELEASE_DIR:-}" ]] || return 0
   stamp="$lazy.updated"
   ! _nvim_update_is_recent "$stamp" "${config%/*}" "${lazy%/*}" || return 0
   lock="$lazy.update.lock"
