@@ -262,7 +262,7 @@ LUA
 _dr_check_nvim_startup() {
   local probe_dir kind value stderr_text
   local updating=0 stale_lock='' too_old=0 absent=0 lazy_ready=0 missing=0 first_missing='' errors=0 first_error=''
-  local languages='' broken=0 broken_names='' first_broken='' trimmed=''
+  local languages='' broken=0 broken_names='' first_broken='' trimmed='' slow_markdown=''
 
   # Unlike the syntax check, this runs user code, so it needs a deadline.
   if [[ -z $_DR_NVIM_TIMEOUT_BIN ]]; then
@@ -428,6 +428,13 @@ local function finish()
       end
     end
   end
+  local has_lines, lines = pcall(require, "config.hidden-lines")
+  if has_lines and type(lines) == "table" and lines.works then
+    local ok, works = pcall(lines.works)
+    if not (ok and works) then
+      table.insert(records, "slow_markdown\t" .. tostring(vim.version()))
+    end
+  end
   vim.fn.writefile(records, result)
   vim.cmd("qall!")
 end
@@ -513,6 +520,7 @@ LUA
         [[ -n $first_broken ]] || first_broken=${value#*$'\t'}
         ;;
       trimmed) trimmed=$value ;;
+      slow_markdown) slow_markdown=$value ;;
     esac
   done <"$probe_dir/result"
   rm -rf "$probe_dir" 2>/dev/null || true
@@ -552,6 +560,11 @@ LUA
   elif [[ -n $languages ]]; then
     _dr_ok "nvim treesitter queries load" \
       "$languages languages${trimmed:+; plugin patterns the parser rejects are skipped in $(_dr_nvim_one_line "$trimmed")}"
+  fi
+
+  if [[ -n $slow_markdown ]]; then
+    _dr_warn "typing in large Markdown files is slow in this nvim" \
+      "config/hidden-lines.lua does not know Neovim $(_dr_nvim_one_line "$slow_markdown") yet"
   fi
 }
 

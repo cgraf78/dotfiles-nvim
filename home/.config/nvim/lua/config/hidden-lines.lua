@@ -1,4 +1,6 @@
--- Finds the hidden lines of a Markdown document without reading all of it.
+-- Finds the hidden text of a Markdown document without reading all of it.
+--
+-- For Neovim 0.12:
 --
 -- With 'conceallevel' at 2 or more, Neovim hides the lines of code fences.
 -- After each change, and before it draws, it asks the highlighter about every
@@ -14,9 +16,16 @@
 -- buffer that hides nothing: until then, a changed line keeps its old colors,
 -- for about 0.1 seconds in a document of 250 KB.
 --
--- See https://github.com/neovim/neovim/issues/39699. This is for Neovim 0.12.
--- Version 0.13 also hides parts of lines here, for which it needs the embedded
--- languages, and 0.11 keeps its state in another way.
+-- See https://github.com/neovim/neovim/issues/39699.
+--
+-- For Neovim 0.13:
+--
+-- It wraps lines at the width they have without their hidden parts, so it needs
+-- the embedded languages before it draws. `embedded-languages.lua` makes that
+-- quick after a change. When the screen moves, Neovim asks about each new line
+-- on its own, and each time goes through all syntax trees of the document. A jump
+-- in a document of 100 KB took 0.2 seconds. So let it go through the few syntax
+-- trees of that line alone.
 
 local M = {}
 
@@ -62,13 +71,101 @@ local function own_tree(tree)
   }
 end
 
-function M.setup()
+-- The syntax trees between two rows, in the order in which Neovim goes through them.
+local function trees_between(language_tree, first, last, found)
+  local regions = language_tree._regions
+  for i, tree in pairs(language_tree:trees()) do
+    -- A large document has thousands of trees, and asking each for its rows takes longer.
+    local ranges = regions and regions[i]
+    local top, bottom
+    if ranges and ranges[1] then
+      top, bottom = ranges[1][1], ranges[#ranges][4]
+    else
+      top, _, bottom = tree:root():range()
+    end
+    if top <= last and bottom >= first then
+      found[#found + 1] = { tree, language_tree }
+    end
+  end
+  for _, child in pairs(language_tree:children()) do
+    trees_between(child, first, last, found)
+  end
+  return found
+end
+
+-- A stand-in for the syntax tree of a highlighter that goes through the trees of the
+-- rows it last parsed only. It has the two methods that finding hidden text uses.
+local function nearby_tree(highlighter)
+  local tree, near = highlighter.tree, {}
+  local stand_in = {}
+
+  -- `range` is the first row, and the one after the last. Do not parse more than that:
+  -- Neovim redraws rows it has drawn without colors when it parses them later itself.
+  function stand_in:parse(range)
+    -- Meanwhile the highlighter learns about new languages from the real tree.
+    highlighter.tree = tree
+    tree:parse(range)
+    highlighter.tree = stand_in
+    near = trees_between(tree, range[1], range[2], {})
+  end
+
+  function stand_in:for_each_tree(fn)
+    for _, pair in ipairs(near) do
+      fn(pair[1], pair[2])
+    end
+  end
+
+  return stand_in
+end
+
+-- Call `fn` while `stand_in` is in the place of the highlighter's syntax tree.
+local function with_tree(highlighter, stand_in, fn, ...)
+  local tree = highlighter.tree
+  highlighter.tree = stand_in
+  local ok, err = pcall(fn, ...)
+  highlighter.tree = tree
+  if not ok then
+    error(err, 0)
+  end
+end
+
+-- This replaces all callbacks of the highlighter, so it names the others too.
+local function set_callbacks(namespace, callbacks)
+  local highlighter = vim.treesitter.highlighter
+  vim.api.nvim_set_decoration_provider(
+    namespace,
+    vim.tbl_extend("keep", callbacks, {
+      on_start = highlighter._on_start,
+      on_win = highlighter._on_win,
+      on_range = highlighter._on_range,
+      _on_spell_nav = highlighter._on_spell_nav,
+    })
+  )
+end
+
+local function setup_0_13(namespace)
+  local highlighter = vim.treesitter.highlighter
+  local on_conceal = highlighter._on_conceal
+
+  local function find_hidden_text(event, win, buf, row)
+    local self = highlighter.active[buf]
+    -- The rest of this happens for every line that is drawn.
+    local checked = self and self._conceal_checked
+    if not self or checked and checked[row] then
+      return
+    end
+    if not checked or self.tree:lang() ~= "markdown" then
+      return on_conceal(event, win, buf, row)
+    end
+    with_tree(self, nearby_tree(self), on_conceal, event, win, buf, row)
+  end
+
+  set_callbacks(namespace, { _on_conceal_line = find_hidden_text, _on_conceal = find_hidden_text })
+end
+
+local function setup_0_12(namespace)
   local highlighter = vim.treesitter.highlighter
   local on_conceal_line, on_win = highlighter._on_conceal_line, highlighter._on_win
-  local namespace = vim.api.nvim_get_namespaces()["nvim.treesitter.highlighter"]
-  if vim.fn.has("nvim-0.12") == 0 or not on_conceal_line or not namespace then
-    return
-  end
 
   local function find_hidden_line(event, win, buf, row)
     local self = highlighter.active[buf]
@@ -79,13 +176,7 @@ function M.setup()
     if not is_supported(self) then
       return on_conceal_line(event, win, buf, row)
     end
-    local tree = self.tree
-    self.tree = own_tree(tree)
-    local ok, err = pcall(on_conceal_line, event, win, buf, row)
-    self.tree = tree
-    if not ok then
-      error(err, 0)
-    end
+    with_tree(self, own_tree(self.tree), on_conceal_line, event, win, buf, row)
   end
 
   -- During a search in the background, Neovim draws with the syntax trees from
@@ -107,14 +198,71 @@ function M.setup()
     return result
   end
 
-  -- This replaces all callbacks of the highlighter, so name the others too.
-  vim.api.nvim_set_decoration_provider(namespace, {
-    on_start = highlighter._on_start,
-    on_win = start_window,
-    on_range = highlighter._on_range,
-    _on_spell_nav = highlighter._on_spell_nav,
-    _on_conceal_line = find_hidden_line,
-  })
+  set_callbacks(namespace, { on_win = start_window, _on_conceal_line = find_hidden_line })
+end
+
+--- The version of Neovim whose way of finding hidden text this one has: "0.12", "0.13",
+--- "older" for one that hides no lines, or nil for a way that this module does not know.
+function M.way()
+  if vim.fn.has("nvim-0.12") == 0 then
+    return "older"
+  end
+  local highlighter = vim.treesitter.highlighter
+  if not vim.api.nvim_get_namespaces()["nvim.treesitter.highlighter"] then
+    return nil
+  end
+  if highlighter._on_conceal then
+    return require("config.embedded-languages").is_known() and "0.13" or nil
+  end
+  return highlighter._on_conceal_line and "0.12" or nil
+end
+
+--- Whether typing in a large document is fast in this Neovim. This opens a small one and
+--- looks for all that is used here and in `embedded-languages.lua`. It is for `dot doctor`,
+--- whose Neovim stops before the configuration has called `setup()`.
+function M.works()
+  local way = M.way()
+  if way ~= "0.13" then
+    return way ~= nil
+  end
+  for _, lang in ipairs({ "markdown", "markdown_inline" }) do
+    local ok, added = pcall(vim.treesitter.language.add, lang)
+    if not (ok and added) then
+      -- Without a parser there is nothing that could be slow.
+      return true
+    end
+  end
+  M.setup()
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "text `code`" })
+  local ok, works = pcall(function()
+    vim.treesitter.start(buf, "markdown")
+    local highlighter = vim.treesitter.highlighter.active[buf]
+    local tree = highlighter.tree
+    tree:parse(true)
+    local child = tree:children().markdown_inline
+    return highlighter._conceal_checked ~= nil
+      and require("config.embedded-languages").fits(tree, child)
+  end)
+  vim.api.nvim_buf_delete(buf, { force = true })
+  return ok and works
+end
+
+local is_set_up = false
+
+function M.setup()
+  if is_set_up then
+    return
+  end
+  is_set_up = true
+  local way = M.way()
+  local namespace = vim.api.nvim_get_namespaces()["nvim.treesitter.highlighter"]
+  if way == "0.12" then
+    setup_0_12(namespace)
+  elseif way == "0.13" then
+    require("config.embedded-languages").setup()
+    setup_0_13(namespace)
+  end
 end
 
 return M
