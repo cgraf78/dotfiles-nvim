@@ -519,6 +519,19 @@ LanguageTree.for_each_tree = function(self, fn)
     return fn(...)
   end)
 end
+-- Neovim 0.12 searches for embedded languages in the background, and does the first 3
+-- milliseconds of that while it draws. What fits into them, and so what it draws then,
+-- depends on the machine and on what else it does. So let the search come to its end at
+-- once, and do not count its steps.
+local search_in_background = LanguageTree._async_parse
+LanguageTree._async_parse = function(...)
+  local before = steps
+  vim.g._ts_force_sync_parsing = true
+  local trees = search_in_background(...)
+  vim.g._ts_force_sync_parsing = nil
+  steps = before
+  return trees
+end
 -- The module puts a stand-in in the place of the tree, with a function of its own for this.
 local highlighter = vim.treesitter.highlighter
 local prepare = highlighter.prepare_highlight_states
