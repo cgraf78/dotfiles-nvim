@@ -1,5 +1,6 @@
 # type<TAB>repository-relative path
 program	test/run
+program	tools/pin-neovim
 program	test/workflow-test
 program	test/lib/capability-fixture.sh
 program	test/lib/github-release.sh

@@ -8,7 +8,7 @@ cd "$repo_root"
 # is vendored from cgraf78/actions capability-harness. The actions lock and
 # ShellCheck inventory are enforced by the `cgraf78/actions sync` job and
 # shell CI's shellcheck-inventory; this script owns only the editor
-# overlay's own workflow shape and runner invariants.
+# overlay's own workflow shape, runner invariants, and tools/.
 # shellcheck source=test/lib/workflow-contract.sh
 . "$repo_root/test/lib/workflow-contract.sh"
 workflow_contract_init dotfiles-nvim
@@ -91,6 +91,53 @@ grep -F 'scope=installed-editor category=incremental-total' test/run >/dev/null 
   fail 'installed editor total measurement is missing'
 grep -F 'installed editor plugin graph is empty' test/run >/dev/null ||
   fail 'installed editor plugin graph measurement is not enforced'
+
+# The pin of Neovim is written from what GitHub says about a release.
+pin_root=$(mktemp -d)
+trap 'rm -rf -- "$pin_root"' EXIT
+mkdir -p "$pin_root/bin" "$pin_root/tools" "$pin_root/home/.config/shdeps/hooks.d/neovim"
+cp tools/pin-neovim "$pin_root/tools/"
+pin_lock=$pin_root/home/.config/shdeps/hooks.d/neovim/neovim-build.lock
+cat >"$pin_root/bin/gh" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >"${0%/*}/asked"
+cat "${0%/*}/release"
+EOF
+chmod +x "$pin_root/bin/gh"
+pin_sum=$(printf '%064d' 7)
+pin_release() {
+  jq -n --arg tag "$1" --arg sum "$pin_sum" --argjson early "$2" '{tag_name: $tag, draft: false, prerelease: $early,
+    assets: [("macos-arm64", "macos-x86_64", "linux-arm64", "linux-x86_64", "other")
+      | {name: "nvim-\(.).tar.gz", digest: "sha256:\($sum)"}]}' >"$pin_root/bin/release"
+}
+pin_run() { PATH="$pin_root/bin:$PATH" "$pin_root/tools/pin-neovim" "$@" 2>&1; }
+pin_old='v0.1.0 neovim/neovim v0.1.0'
+echo "$pin_old" >"$pin_lock"
+pin_release v0.2.0 false
+[[ $(pin_run --check) == 'Neovim v0.2.0 is released; the dotfiles use v0.1.0' ]] || fail 'pin-neovim --check does not tell of a newer release'
+! pin_run --check >/dev/null || fail 'pin-neovim --check succeeds although there is a newer release'
+[[ $(<"$pin_lock") == "$pin_old" ]] || fail 'pin-neovim --check changes the pin'
+pin_run >/dev/null || fail 'pin-neovim fails'
+[[ $(<"$pin_lock") == "v0.2.0 neovim/neovim v0.2.0
+linux-x86_64 $pin_sum
+linux-arm64 $pin_sum
+macos-x86_64 $pin_sum
+macos-arm64 $pin_sum" ]] || fail 'pin-neovim writes another pin than the release'
+[[ $(<"$pin_root/bin/asked") == 'api repos/neovim/neovim/releases/latest' ]] || fail 'pin-neovim does not take the latest release'
+pin_run --check || fail 'pin-neovim --check fails for the latest release'
+pin_release v0.1.0 false
+pin_run v0.1.0 >/dev/null || fail 'pin-neovim cannot go back'
+[[ $(<"$pin_root/bin/asked") == 'api repos/neovim/neovim/releases/tags/v0.1.0' ]] || fail 'pin-neovim asks for another release'
+pin_before=$(<"$pin_lock")
+pin_release nightly true
+! pin_run >/dev/null || fail 'pin-neovim takes a prerelease'
+pin_release v0.3.0 false
+jq 'del(.assets[0].digest)' "$pin_root/bin/release" >"$pin_root/bin/partial"
+mv "$pin_root/bin/partial" "$pin_root/bin/release"
+! pin_run >/dev/null || fail 'pin-neovim takes a release without a checksum'
+! pin_run v0.3.0 v0.4.0 >/dev/null || fail 'pin-neovim takes two versions'
+! pin_run main >/dev/null || fail 'pin-neovim takes something that is no version'
+[[ $(<"$pin_lock") == "$pin_before" ]] || fail 'pin-neovim changes the pin when it fails'
 
 # shellcheck disable=SC2016 # Match the literal fixture call.
 grep -Fx 'capability_fixture_create "$fixture_home" "$repo_root" 20-nvim.conf' test/run >/dev/null ||

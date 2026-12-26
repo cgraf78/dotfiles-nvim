@@ -29,6 +29,7 @@ _nvim_real="$_nvim_root/neovim/bin/nvim"
 _nvim_keep=""
 if [[ -r "$HOME/.config/nvim/keep-version" ]]; then
   read -r _nvim_keep <"$HOME/.config/nvim/keep-version" || :
+  [[ "$_nvim_keep" == [v0-9]* ]] || _nvim_keep=""
 fi
 for _nvim_version in "$_nvim_keep" "v$_nvim_keep" current; do
   if [[ -n "$_nvim_version" && -x "$_nvim_root/versions/$_nvim_version/bin/nvim" ]]; then

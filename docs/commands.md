@@ -3,18 +3,30 @@
 `home/.local/bin/nvim` asks the inherited Termnav adapter to reuse a suitable
 pane, then starts the Shdeps-managed Neovim binary when no reusable pane exists.
 
-On Linux, `dot update` gives each version of Neovim a folder of its own,
-`~/.local/share/neovim/versions/VERSION`, so an update does not touch an editor
-that runs. The launcher starts a new version after the first update that finds no
-editor open, because only then plugins and parsers are updated too. The last two
-versions stay. To stay on one of them, write its name into a file; to follow the
-updates again, remove the file. A version that is gone cannot be chosen. If the
-files of a version are damaged, close its editors, remove its folder, and run
-`dot update`.
+On Linux, every host uses the one version of Neovim that
+`home/.config/shdeps/hooks.d/neovim/neovim-build.lock` names, with a checksum for
+each system. `dot update` installs it, also when it is older than the one before.
+Homebrew and Termux bring their own version.
+
+Each version has a folder of its own, `~/.local/share/neovim/versions/VERSION`, so
+an update does not touch an editor that runs. The launcher starts a new version
+after the first update that finds no editor open, because only then plugins and
+parsers are updated too. The version that was in use before stays. To go back to it
+on this host, write its name into a file; to use the common version again, remove the
+file. A version that is gone cannot be chosen. If files of a version are damaged,
+close its editors, remove its folder, and run `dot update`.
 
 ```bash
 echo v0.12.2 >~/.config/nvim/keep-version
 ```
+
+To change the version of all hosts, run `tools/pin-neovim`, which writes the lock
+file for the latest release, or for the version it is given. Give the lock file a
+pull request of its own: CI then runs the installed editor with the new version,
+and the same configuration has already passed with the old one. CI skips
+`dot test editor-surfaces`, so run it with the new version before the merge
+(`NVIM_TEST_BIN` names its program). `tools/pin-neovim --check` tells whether there
+is a newer release.
 
 `home/.local/bin/ripgrep-link-host` adapts ripgrep's argument-free hostname
 hook to the inherited `termnav link-host` command. It stays with the editor

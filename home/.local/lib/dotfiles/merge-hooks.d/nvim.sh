@@ -179,23 +179,40 @@ _nvim_lazy_lock_acquire() {
   return 1
 }
 
-# Give the installed Neovim a folder of its own: ROOT/versions/VERSION. An update
-# replaces ROOT/neovim, and an editor that runs from it would then load runtime
-# files of another version. The copies are hard links and take no space until the
-# original is gone. The launcher starts the version that the link `current` names.
+# Choose the version that the launcher starts: the one that neovim-build.lock
+# names, once Shdeps has put it into ROOT/versions. The link `current` names it.
 # A new one waits as `next`, because an editor must not start with plugins and
 # parsers of the version before while another one keeps them from being updated.
-# Homebrew and Termux keep versions their own way; what they installed is a link
-# here.
+# Homebrew and Termux keep versions their own way and have no such folder.
 _nvim_version_publish() {
+  local root="$1" versions="$1/versions" version="" reported
+  [[ "$OSTYPE" == linux* ]] || return 0
+  _nvim_version_adopt "$root" || return 1
+
+  # Decide anew each time: the one that waits may have been withdrawn since.
+  [[ ! -L "$versions/next" ]] || rm "$versions/next" || return 1
+  { read -r version _ <"$HOME/.config/shdeps/hooks.d/neovim/neovim-build.lock"; } 2>/dev/null || :
+  [[ "$version" =~ ^v[0-9.]+$ && "$(readlink "$versions/current")" != "$version" ]] || return 0
+  # Shdeps may have failed to install or to repair it.
+  reported=$("$versions/$version/bin/nvim" --version 2>/dev/null) || return 0
+  [[ "${reported%%$'\n'*}" == "NVIM $version" ]] || return 0
+  ln -s "$version" "$versions/next" || return 1
+  [[ -d "$versions/current" ]] || _nvim_version_use "$root"
+}
+
+# Before there were folders for versions, Neovim was in ROOT/neovim. Give that one
+# a folder, too: it stays the current version until the next one starts, and is the
+# way back. The copy is of hard links and takes no space. _nvim_version_prune
+# removes the original.
+_nvim_version_adopt() {
   local root="$1" installed="$1/neovim/bin/nvim" versions="$1/versions" version new
-  [[ "$OSTYPE" == linux* && -f "$installed" && ! -L "$installed" ]] || return 0
+  [[ -f "$installed" && ! -L "$installed" && ! -L "$root/neovim" ]] || return 0
 
   version=$("$installed" --version 2>/dev/null) || version=""
   version=${version%%$'\n'*}
   version=${version#NVIM }
   if [[ ! "$version" =~ ^v[0-9][0-9A-Za-z.+-]*$ ]]; then
-    dot_hook_warn "  Neovim: the installed version does not start; keeping the one before"
+    dot_hook_warn "  Neovim: the version in $root/neovim does not start"
     return 0
   fi
   # A folder appears complete or not at all, and an editor may run from it. So one
@@ -207,44 +224,59 @@ _nvim_version_publish() {
     cp -al "$root/neovim/." "$new/" 2>/dev/null || cp -a "$root/neovim/." "$new/" || return 1
     mv -T "$new" "$versions/$version" || return 1
   fi
-  if [[ "$(readlink "$versions/current")" == "$version" ]]; then
-    rm -f "$versions/next" || return 1
+  [[ -d "$versions/current" ]] || ln -sfn "$version" "$versions/current"
+}
+
+# Print the version that keep-version names, if it is here. FOLDER
+_nvim_version_kept() {
+  local kept=""
+  { read -r kept <"$HOME/.config/nvim/keep-version"; } 2>/dev/null || :
+  [[ -n "$kept" ]] || return 0
+  # Only the name of a version, as the launcher does, and not that of a link.
+  if [[ "$kept" == [v0-9]* && -d "$1/$kept" ]]; then
+    printf '%s\n' "$kept"
+  elif [[ -d "$1/v$kept" ]]; then
+    printf '%s\n' "v$kept"
   else
-    ln -sfn "$version" "$versions/next" || return 1
-    [[ -d "$versions/current" ]] || _nvim_version_use "$root" || return 1
+    dot_hook_warn "  Neovim: keep-version names $kept, which is not here; using the current version"
   fi
 }
 
 # Let the launcher start the version that waits, if any, and remove old ones. ROOT
 _nvim_version_use() {
-  local versions="$1/versions"
+  local versions="$1/versions" kept current next before
   [[ -d "$versions" ]] || return 0
-  if [[ -L "$versions/next" ]]; then
-    # The time of a folder says since when it is in use, by which versions stay.
-    # `touch` of uutils does not set it to now.
-    mkdir -p "$versions/next/.used" && rmdir "$versions/next/.used" || return 1
-    mv -T "$versions/next" "$versions/current" || return 1
-  fi
-  _nvim_version_prune "$versions"
+  kept=$(_nvim_version_kept "$versions")
+  current=$(readlink "$versions/current") || current=""
+  next=$(readlink "$versions/next") || next=$current
+  # The link `previous` is the way back: what the user had until now. It is set
+  # first, so that a killed update never leaves it out.
+  for before in "$kept" "$current"; do
+    [[ -n "$before" && "$before" != "$next" && -d "$versions/$before" ]] || continue
+    ln -sfn "$before" "$versions/.previous" && mv -T "$versions/.previous" "$versions/previous" || return 1
+    break
+  done
+  [[ ! -L "$versions/next" ]] || mv -T "$versions/next" "$versions/current" || return 1
+  _nvim_version_prune "$versions" "$kept"
 }
 
-# Keep the last two versions in use, the one that the user stays on, and each that
-# an editor runs from. FOLDER
+# Remove each version but the current one, the one before it, KEPT, and those from
+# which an editor runs. FOLDER [KEPT]
 _nvim_version_prune() {
-  local versions version other newer kept="" process name exe stay
+  local versions version before process name exe stay original
   # As the system names the program of a process, also when HOME is a link.
   versions=$(cd "$1" && pwd -P) || return 1
-  [[ ! -r "$HOME/.config/nvim/keep-version" ]] || read -r kept <"$HOME/.config/nvim/keep-version" || :
-  if [[ -n "$kept" && ! -d "$versions/$kept" && ! -d "$versions/v$kept" ]]; then
-    dot_hook_warn "  Neovim: keep-version names $kept, which is not here; using the current version"
-  fi
-  stay=" $kept v$kept "
+  original=${versions%/*}/neovim
+  version=$(readlink "$versions/current") || return 0
+  before=$(readlink "$versions/previous") || before=""
+  stay=" $version $before ${2:-} "
 
   for process in /proc/[0-9]*; do
     { read -r name <"$process/comm"; } 2>/dev/null && [[ "$name" == nvim ]] || continue
     if exe=$(readlink "$process/exe"); then
       exe=${exe%/bin/nvim}
       [[ "$exe" != "$versions"/* ]] || stay+="${exe##*/} "
+      [[ "$exe" != "$original" ]] || stay+="$original "
     elif { read -r -d '' exe <"$process/cmdline"; } 2>/dev/null; then
       # An editor of another account may run from here. A later update tells. One
       # that has ended and waits for its parent has no command line.
@@ -252,14 +284,19 @@ _nvim_version_prune() {
     fi
   done
   # In two steps, so that a killed update leaves no half folder that looks complete.
-  rm -rf "$versions/.old" || return 1
+  # A killed installation leaves the other one.
+  rm -rf "$versions/.old" "$versions/.download" || return 1
+  if [[ ! -L "$original" && "$stay" != *" $original "* ]]; then
+    [[ ! -e "$original" ]] || mv -T "$original" "$versions/.old" || return 1
+    # Other tools look for Neovim there.
+    ln -s versions/current "$original" && rm -rf "$versions/.old" || return 1
+  fi
+  # Without the version before, nobody knows which one is the way back: the host has
+  # not changed its version since this link exists, or an update was killed between
+  # the two links. Then all stay until the next change.
+  [[ -n "$before" && "$before" != "$version" ]] || return 0
   for version in "$versions"/*; do
     [[ -d "$version" && ! -L "$version" && "$stay" != *" ${version##*/} "* ]] || continue
-    newer=0
-    for other in "$versions"/*; do
-      [[ -L "$other" || ! "$other" -nt "$version" ]] || newer=$((newer + 1))
-    done
-    ((newer >= 2)) || continue
     mv -T "$version" "$versions/.old" && rm -rf "$versions/.old" || return 1
   done
 }

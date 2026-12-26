@@ -155,12 +155,21 @@ EOF
     nvim_test_fail 'Neovim doctor entry point loads through the public doctor API'
     return
   }
-  NVIM_DOCTOR_TEST_LOG=$nvim_log PATH="$fake_bin:$PATH" _nvim_doctor_run
+  # Its own home: the version of the stand-in is not the pinned one.
+  HOME=$tmp NVIM_DOCTOR_TEST_LOG=$nvim_log PATH="$fake_bin:$PATH" _nvim_doctor_run
   output=$(cat "$DOT_DOCTOR_RESULT_FILE")
 
   _assert_eq "nvim doctor: worker completes" 0 "$NVIM_DOCTOR_RC"
   _assert_contains "nvim doctor: reports the version from the first line" \
     $'ok\tnvim installed\tv0.11.0' "$output"
+  mkdir -p "$tmp/.config/shdeps/hooks.d/neovim"
+  echo 'v0.2.0 neovim/neovim v0.2.0' >"$tmp/.config/shdeps/hooks.d/neovim/neovim-build.lock"
+  if [[ $OSTYPE =~ ^linux-(gnu|musl) ]]; then
+    HOME=$tmp NVIM_DOCTOR_TEST_LOG=$nvim_log PATH="$fake_bin:$PATH" _nvim_doctor_run
+    _assert_contains "nvim doctor: compares it with the pinned one" \
+      $'warn\tnvim is not the version that other hosts use\tv0.11.0 instead of v0.2.0' \
+      "$(cat "$DOT_DOCTOR_RESULT_FILE")"
+  fi
   _assert_not_contains "nvim doctor: emits no development LSP check" 'LSP' "$output"
   _assert_not_contains "nvim doctor: never runs checkhealth" 'checkhealth' "$(cat "$nvim_log")"
   # Neovim before 0.9 reads `-l` as Lisp mode plus a file to edit. An awk
@@ -179,6 +188,44 @@ EOF
     $'source\tdoctor.d/lib/nvim.sh' "$(cat "$NVIM_DOCTOR_API_LOG")"
   _assert_contains "nvim doctor: reports through public doctor API" \
     $'ok\tnvim installed' "$(cat "$NVIM_DOCTOR_API_LOG")"
+}
+
+# Whether the version that starts is the pinned one.
+nvim_test_doctor_version() {
+  local HOME lock keep system
+  HOME=$(_tmpdir)
+  lock=$HOME/.config/shdeps/hooks.d/neovim/neovim-build.lock
+  keep=$HOME/.config/nvim/keep-version
+  mkdir -p "${lock%/*}" "${keep%/*}"
+  # $1: name of the case, $2: OSTYPE, $3: the record.
+  _nvim_doctor_version_case() {
+    system=$2
+    # shellcheck disable=SC2329 # Runs through _nvim_doctor_run.
+    _nvim_doctor_version_worker() {
+      OSTYPE=$system
+      _dr_check_nvim_version v0.1.0
+    }
+    _nvim_doctor_run _nvim_doctor_version_worker
+    _assert_eq "nvim doctor: $1" "$3" "$(cat "$DOT_DOCTOR_RESULT_FILE")"
+  }
+  local installed=$'ok\tnvim installed\tv0.1.0'
+  local other=$'warn\tnvim is not the version that other hosts use\tv0.1.0 instead of v0.2.0; close every nvim, then run dot update'
+  _nvim_doctor_version_case 'no pinned version is fine' linux-gnu "$installed"
+  echo 'v0.1.0 neovim/neovim v0.1.0' >"$lock"
+  _nvim_doctor_version_case 'the pinned version is fine' linux-gnu "$installed"
+  echo 'v0.2.0 neovim/neovim v0.2.0' >"$lock"
+  _nvim_doctor_version_case 'another version is a warning' linux-gnu "$other"
+  _nvim_doctor_version_case 'also on Alpine' linux-musl "$other"
+  _nvim_doctor_version_case 'Termux has its own version' linux-android "$installed"
+  _nvim_doctor_version_case 'Homebrew has its own version' darwin25 "$installed"
+  printf v0.1.0 >"$keep"
+  _nvim_doctor_version_case 'a version that is kept on purpose is named' linux-gnu \
+    "$installed, held by keep-version; other hosts use v0.2.0"
+  echo 0.1.0 >"$keep"
+  _nvim_doctor_version_case 'also without its v' linux-gnu \
+    "$installed, held by keep-version; other hosts use v0.2.0"
+  echo v0.0.9 >"$keep"
+  _nvim_doctor_version_case 'a kept version that is gone holds nothing' linux-gnu "$other"
 }
 
 # --- Real-Neovim behavior ----------------------------------------------------
@@ -884,6 +931,7 @@ nvim_test_doctor() {
   local tmp spy nvim_bin min_major min_minor min_patch
 
   nvim_test_doctor_wiring
+  nvim_test_doctor_version
   nvim_test_doctor_run_deadline
 
   if ! _has_compatible_libc; then
