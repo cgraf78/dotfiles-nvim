@@ -21,8 +21,21 @@ fi
 
 # Shdeps keeps the real editor behind this tracked public launcher. Treat the
 # fixed target as the contract instead of searching PATH and risking another
-# launcher copy or silently accepting an incomplete update.
-_nvim_real="${HOME:?}/.local/share/neovim/neovim/bin/nvim"
+# launcher copy or silently accepting an incomplete update. On Linux, `dot update`
+# gives each version a folder of its own, so that an update does not touch an
+# editor that runs. A version in `keep-version` stays until the file is removed.
+_nvim_root="${HOME:?}/.local/share/neovim"
+_nvim_real="$_nvim_root/neovim/bin/nvim"
+_nvim_keep=""
+if [[ -r "$HOME/.config/nvim/keep-version" ]]; then
+  read -r _nvim_keep <"$HOME/.config/nvim/keep-version" || :
+fi
+for _nvim_version in "$_nvim_keep" "v$_nvim_keep" current; do
+  if [[ -n "$_nvim_version" && -x "$_nvim_root/versions/$_nvim_version/bin/nvim" ]]; then
+    _nvim_real="$_nvim_root/versions/$_nvim_version/bin/nvim"
+    break
+  fi
+done
 if [[ ! -x "$_nvim_real" || -d "$_nvim_real" ]]; then
   printf 'nvim launcher: real nvim not found at %s; run dot update\n' \
     "$_nvim_real" >&2

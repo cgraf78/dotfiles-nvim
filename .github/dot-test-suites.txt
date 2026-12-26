@@ -16,4 +16,5 @@ home/.local/lib/dotfiles/tests/nvim-test-helper-test
 home/.local/lib/dotfiles/tests/nvim-text-edits-test
 home/.local/lib/dotfiles/tests/nvim-treesitter-test
 home/.local/lib/dotfiles/tests/nvim-update-test
+home/.local/lib/dotfiles/tests/nvim-versions-test
 home/.local/lib/dotfiles/tests/tmux-editor-test
