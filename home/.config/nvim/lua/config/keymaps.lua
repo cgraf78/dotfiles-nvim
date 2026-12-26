@@ -15,6 +15,12 @@ local map = vim.keymap.set
 map("i", "kj", "<Esc>", { desc = "Exit insert mode" })
 map("t", "kj", [[<C-\><C-n>]], { desc = "Exit terminal mode" })
 
+-- `Q` repeats the last macro, also for each selected line, as before Neovim 0.13, which
+-- adds cursors with it by default. Its `<C-LeftMouse>` still does.
+local last_macro =
+  [[reg_recorded() == "" ? "<Esc>" : mode() ==# "V" ? ":normal! @" .. reg_recorded() .. "<CR>" : "@" .. reg_recorded()]]
+map({ "n", "x" }, "Q", last_macro, { expr = true, silent = true, desc = "Repeat last macro" })
+
 -- Yank history. tmux forwards Ctrl-Shift-v as Esc[778899~ so it does not
 -- fall through to tmux's plain Ctrl-v paste binding.
 local function open_yank_history()

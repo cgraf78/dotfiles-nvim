@@ -26,6 +26,11 @@ parses a Markdown document once after all edits.
 for hidden lines, such as code fences, before it shows a typed key, and this
 limits that search to the language of the document itself.
 
+`outside-changes.lua` keeps unsaved text when another program changes its file.
+Neovim would ask what to do, also in the middle of typing, and the next letter
+would be the answer. A notice and the statusline name the file until it is loaded
+with `:e!` or saved, which asks first.
+
 `rainbow-strategy.lua` keeps rainbow-delimiters from coloring a file twice when it
 is opened.
 
