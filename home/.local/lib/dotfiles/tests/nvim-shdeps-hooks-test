@@ -58,11 +58,9 @@ shdeps_install_dir() { echo "$nvim_home"; }
 # shellcheck disable=SC2329 # Hook calls this public Shdeps API by name.
 shdeps_bin_dir() { echo "$nvim_bin"; }
 # shellcheck disable=SC2329 # Hook calls this public Shdeps API by name.
-shdeps_pkg_mgr() { echo brew; }
-# shellcheck disable=SC2329 # Hook calls this public Shdeps API by name.
 shdeps_reinstall() { return 1; }
 # shellcheck disable=SC2329 # Hook calls this public Shdeps API by name.
-shdeps_platform_match() { return 1; }
+shdeps_platform_match() { [[ "${1:-}" == macos ]]; }
 # shellcheck disable=SC2329 # Hook calls this public Shdeps API by name.
 shdeps_pkg_install_for_mgr() {
   printf 'pkg:%s\n' "$*" >>"$nvim_calls"
@@ -97,12 +95,11 @@ chmod +x "$nvim_termux_prefix/bin/nvim"
 # shellcheck disable=SC2329 # Hook calls this public Shdeps API by name.
 shdeps_platform_match() { [[ "${1:-}" == android ]]; }
 # shellcheck disable=SC2329 # Hook calls this public Shdeps API by name.
-shdeps_pkg_mgr() { echo apt; }
-# shellcheck disable=SC2329 # Hook calls this public Shdeps API by name.
 shdeps_pkg_install_for_mgr() {
   printf 'pkg:%s\n' "$*" >>"$nvim_calls"
   return 0
 }
+PREFIX_BEFORE=${PREFIX:-}
 export PREFIX=$nvim_termux_prefix
 install "neovim/neovim"
 _assert_contains "neovim: Termux installs the native package" \
@@ -111,20 +108,220 @@ _assert_eq "neovim: Termux real binary points at native nvim" \
   "$nvim_termux_prefix/bin/nvim" \
   "$(readlink "$nvim_home/neovim/neovim/bin/nvim")"
 
+echo "=== neovim pin ==="
+read -r pin repository tag extra <"$HOME/.config/shdeps/hooks.d/neovim/neovim-build.lock"
+_assert_eq "neovim: the lock names one release" "neovim/neovim $pin " "$repository $tag $extra"
+_assert_eq "neovim: the lock has a checksum for each system" \
+  "linux-arm64 linux-x86_64 macos-arm64 macos-x86_64 " \
+  "$(awk 'NR > 1 && NF == 2 && length($2) == 64 && $2 !~ /[^0-9a-f]/ { print $1 }' \
+    "$HOME/.config/shdeps/hooks.d/neovim/neovim-build.lock" | LC_ALL=C sort | tr '\n' ' ')"
+
+# Termux says `Linux` as well, and has no pinned version.
+if [[ "$(uname -s)" != Linux || ${PREFIX_BEFORE:-} == *com.termux*/usr ]]; then
+  echo "skipped: other systems leave the version to their package manager"
+  nvim_test_finish
+fi
+
+pin_hook=$(_tmpdir)
+cp "$HOME/.config/shdeps/hooks.d/neovim/neovim.sh" "$pin_hook/neovim.sh"
+build=linux-x86_64
+machine=x86_64
+# shellcheck disable=SC2329 # The hook calls it.
+uname() { echo "$machine"; }
 # shellcheck disable=SC2329 # Hook calls this public Shdeps API by name.
 shdeps_platform_match() { return 1; }
 # shellcheck disable=SC2329 # Hook calls this public Shdeps API by name.
-shdeps_pkg_mgr() { echo apt; }
-# shellcheck disable=SC2329 # Hook calls this public Shdeps API by name.
-shdeps_github_release_install() {
-  printf 'release:%s|%s|%s|%s\n' "$1" "$2" "$3" "$4" >>"$nvim_calls"
-  : >"$4"
+shdeps_warn() { printf '%s\n' "$*" >>"$nvim_calls"; }
+# GitHub: what $releases holds.
+# shellcheck disable=SC2329 # The hook calls it.
+curl() {
+  local url output="" options=" $* "
+  while (($#)); do
+    [[ "$1" != --output ]] || output=$2
+    url=$1
+    shift
+  done
+  echo "curl $url" >>"$nvim_calls"
+  # GitHub answers with a redirection. Shdeps ends a hook after 300 seconds.
+  [[ "$options" == *' --location '* && "$options" == *' --fail '* && "$options" == *' --proto-redir =https '* &&
+    "$options" == *' --speed-time 30 '* && "$options" == *' --max-time 240 '* && "$options" != *' --retry '* ]] || return 1
+  cp "$releases/${url#https://github.com/neovim/neovim/releases/download/}" "$output" 2>/dev/null || {
+    printf 'Warning: trying again\ncurl: (22) not found\n' >&2
+    return 22
+  }
 }
-install "neovim/neovim"
-_assert_contains "neovim: github release uses a disposable side link" \
-  "release:neovim/neovim|nvim|neovim/neovim|$nvim_home/neovim/neovim/bin/nvim.shdeps-link" \
-  "$(cat "$nvim_calls")"
-_assert_file_missing "neovim: github release removes disposable side link" \
-  "$nvim_home/neovim/neovim/bin/nvim.shdeps-link"
+releases=$(_tmpdir)
+
+# Make the release of version $1, whose program says it is $2.
+_release() {
+  local folder
+  folder=$(_tmpdir)
+  mkdir -p "$folder/nvim-$build/bin" "$folder/nvim-$build/share/nvim" "$releases/$1"
+  printf '#!/bin/sh\necho "NVIM %s"\necho "Build type: Release"\n' "${2:-$1}" >"$folder/nvim-$build/bin/nvim"
+  chmod +x "$folder/nvim-$build/bin/nvim"
+  echo "$1" >"$folder/nvim-$build/share/nvim/runtime"
+  tar -czf "$releases/$1/nvim-$build.tar.gz" -C "$folder" "nvim-$build"
+}
+_pin() {
+  local sum
+  sum=$(sha256sum <"$releases/$1/nvim-$build.tar.gz")
+  printf '%s neovim/neovim %s\n%s %s\n' "$1" "$1" "$build" "${2:-${sum%% *}}" >"$pin_hook/neovim-build.lock"
+}
+_fixture() {
+  nvim_home=$(_tmpdir)
+  root=$nvim_home/neovim
+  : >"$nvim_calls"
+  # As Shdeps runs it, for each function anew.
+  # shellcheck disable=SC1091
+  . "$pin_hook/neovim.sh"
+}
+# As Shdeps does it, and tell what happened.
+_converge() {
+  local result=kept
+  if ! exists neovim/neovim; then
+    install neovim/neovim && result=installed || result=failed
+  fi
+  echo "$result $(version neovim/neovim)"
+}
+# All that is there, without the note about a failure.
+_folders() { _names "$root/versions" | sed 's/^[.]failed //; s/ [.]failed / /'; }
+_names() { find "$1" -mindepth 1 -maxdepth 1 -exec basename {} \; | LC_ALL=C sort | tr '\n' ' '; }
+
+for release in v0.1.0 v0.2.0; do _release "$release"; done
+_fixture
+_pin v0.1.0
+_assert_eq "neovim: a new host gets the pinned version" "installed v0.1.0" "$(_converge)"
+_assert_contains "neovim: exactly its file" \
+  "curl https://github.com/neovim/neovim/releases/download/v0.1.0/nvim-$build.tar.gz" "$(cat "$nvim_calls")"
+_assert_eq "neovim: the launcher finds it before any other step" v0.1.0 "$(readlink "$root/versions/current")"
+_assert_eq "neovim: with its runtime files" v0.1.0 "$(cat "$root/versions/current/share/nvim/runtime")"
+: >"$nvim_calls"
+_assert_eq "neovim: another update keeps it" "kept v0.1.0" "$(_converge)"
+_assert_eq "neovim: without asking GitHub" "" "$(cat "$nvim_calls")"
+_pin v0.2.0
+_assert_eq "neovim: a newer pin is installed" "installed v0.2.0" "$(_converge)"
+_assert_eq "neovim: beside the version from which editors run" "current v0.1.0 v0.2.0 " "$(_folders)"
+_assert_eq "neovim: the launcher stays on the old one until the merge hook runs" v0.1.0 \
+  "$(readlink "$root/versions/current")"
+_pin v0.1.0
+_assert_eq "neovim: a pin that goes back is there" "kept v0.1.0" "$(_converge)"
+rm -r "$root/versions/v0.1.0"
+_assert_eq "neovim: or is installed again" "installed v0.1.0" "$(_converge)"
+echo damaged >"$root/versions/v0.1.0/bin/nvim"
+_assert_eq "neovim: a damaged version is replaced" "installed v0.1.0" "$(_converge)"
+_assert_eq "neovim: and nothing is left of it" "current v0.1.0 v0.2.0 " "$(_folders)"
+
+_fixture
+mkdir -p "$root/neovim/bin"
+printf '#!/bin/sh\necho "NVIM v0.0.9"\n' >"$root/neovim/bin/nvim"
+chmod +x "$root/neovim/bin/nvim"
+_pin v0.1.0
+_assert_eq "neovim: an older installation is updated" "installed v0.1.0" "$(_converge)"
+_assert_eq "neovim: its folder and the launcher stay as they are" "v0.1.0  NVIM v0.0.9" \
+  "$(_folders) $("$root/neovim/bin/nvim")"
+
+for fault in checksum version download archive tag word name machine; do
+  _fixture
+  _pin v0.1.0
+  _converge >/dev/null
+  _pin v0.2.0
+  wanted="v0.2.0 was not installed: its checksum is not the one"
+  case $fault in
+    checksum) _pin v0.2.0 "$(printf '%064d' 0)" ;;
+    version)
+      _release v0.3.0 v0.3.1
+      _pin v0.3.0
+      wanted="v0.3.0 was not installed: it does not start"
+      ;;
+    download)
+      _pin v0.2.0
+      mv "$releases/v0.2.0" "$releases/gone"
+      wanted="v0.2.0 could not be downloaded: curl: (22) not found"
+      ;;
+    archive)
+      mkdir "$releases/v0.4.0"
+      echo text >"$releases/v0.4.0/nvim-$build.tar.gz"
+      _pin v0.4.0
+      wanted="v0.4.0 could not be unpacked"
+      ;;
+    tag | word | name)
+      case $fault in
+        tag) line="v0.2.0 neovim/neovim v0.1.0" ;;
+        word) line="v0.2.0 neovim/neovim v0.2.0 more" ;;
+        name) line="v0.2.0/../v0.2.0 neovim/neovim v0.2.0/../v0.2.0" ;;
+      esac
+      { echo "$line" && tail -n 1 "$pin_hook/neovim-build.lock"; } >"$pin_hook/other"
+      mv "$pin_hook/other" "$pin_hook/neovim-build.lock"
+      wanted="names no build for this machine"
+      ;;
+    machine)
+      machine=riscv64
+      wanted="names no build for this machine"
+      ;;
+  esac
+  : >"$nvim_calls"
+  _assert_eq "neovim: a wrong $fault fails, without other output" "failed v0.1.0" "$(_converge 2>&1)"
+  _assert_contains "neovim: a wrong $fault is named" "$wanted" "$(cat "$nvim_calls")"
+  _assert_eq "neovim: a wrong $fault is named in one line" 1 "$(grep -c '^  Neovim: ' "$nvim_calls")"
+  _assert_eq "neovim: a wrong $fault leaves the version before running" "NVIM v0.1.0" \
+    "$("$root/versions/current/bin/nvim" | head -n 1)"
+  _assert_eq "neovim: a wrong $fault changes nothing" "current v0.1.0 " "$(_folders)"
+  [[ $fault != download ]] || mv "$releases/gone" "$releases/v0.2.0"
+  machine=x86_64
+  # A file that can never work must not be downloaded every half hour.
+  tries=1
+  [[ $fault != checksum && $fault != version ]] || tries=0
+  [[ $fault == checksum || $fault == version || $fault == archive ]] || continue
+  : >"$nvim_calls"
+  _converge >/dev/null 2>&1
+  _assert_eq "neovim: a wrong $fault, downloads by the next update" "$tries" "$(grep -c '^curl ' "$nvim_calls")"
+  _assert_contains "neovim: a wrong $fault is named again" "$wanted" "$(cat "$nvim_calls")"
+  [[ $fault == checksum ]] || continue
+  touch -t 202001010000 "$root/versions/.failed"
+  _converge >/dev/null 2>&1
+  _assert_eq "neovim: a wrong checksum, tried again later" 1 "$(grep -c '^curl ' "$nvim_calls")"
+  _pin v0.2.0
+  _assert_eq "neovim: a corrected lock, tried at once" "installed v0.2.0" "$(_converge)"
+done
+
+_fixture
+mkdir -p "$root/versions/.download/new/old"
+_pin v0.1.0
+_converge >/dev/null
+_assert_eq "neovim: what a killed installation left is not used" no \
+  "$([[ -e "$root/versions/v0.1.0/old" ]] && echo yes || echo no)"
+mkdir -p "$root/neovim" "$nvim_home/other"
+uninstall neovim/neovim
+_assert_eq "neovim: uninstall removes all versions, and nothing else" "neovim other  " \
+  "$(_names "$nvim_home") $(_names "$root")"
+
+build=linux-arm64
+machine=aarch64
+_release v0.1.0
+_fixture
+_pin v0.1.0
+_assert_eq "neovim: an ARM machine gets its build" "installed v0.1.0" "$(_converge)"
+_assert_contains "neovim: with its file" "/nvim-linux-arm64.tar.gz" "$(cat "$nvim_calls")"
+build=linux-x86_64
+machine=x86_64
+
+echo "=== neovim pin: release folder ==="
+_fixture
+_pin v0.1.0
+_converge >/dev/null
+_pin v0.2.0
+folder=$(_tmpdir)
+export SHDEPS_RELEASE_DIR=$folder/
+: >"$nvim_calls"
+_assert_eq "neovim: a folder without it keeps the version that is here" "kept v0.1.0" "$(_converge)"
+mkdir -p "$folder/neovim/neovim"
+cp -R "$releases/v0.2.0" "$folder/neovim/neovim/"
+_assert_eq "neovim: it comes from the folder" "installed v0.2.0" "$(_converge)"
+_assert_eq "neovim: never from GitHub" "" "$(cat "$nvim_calls")"
+_fixture
+rm -r "$folder/neovim"
+_assert_contains "neovim: a host without Neovim needs it" failed "$(_converge)"
+_assert_contains "neovim: and says so" "is not in the release folder" "$(cat "$nvim_calls")"
+unset SHDEPS_RELEASE_DIR
 
 nvim_test_finish

@@ -27,6 +27,7 @@ here defines or changes profile selection.
   Neovim and tree-sitter CLI declarations.
 - `home/.local/lib/dotfiles/tests/`: focused suites; `docs/`: component docs.
 - `test/run`: the suite runner. `test/workflow-test`: the repo contract.
+- `tools/pin-neovim`: changes the Neovim version of all Linux hosts.
 - `test/lib/`: vendored from cgraf78/actions `capability-harness/`.
 
 ## Invariants

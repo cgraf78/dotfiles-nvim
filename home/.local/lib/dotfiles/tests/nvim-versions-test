@@ -33,17 +33,29 @@ _fixture() {
   : >"$warnings"
 }
 
-# Install a version as Shdeps does: a new folder takes the place of the old one.
+# Pin a version, and install it as the Shdeps hook does: beside the others.
 _install() {
+  mkdir -p "$HOME/.config/shdeps/hooks.d/neovim"
+  echo "$1 neovim/neovim $1" >"$HOME/.config/shdeps/hooks.d/neovim/neovim-build.lock"
+  [[ ! -d "$root/versions/$1" ]] || return 0
+  mkdir -p "$root/versions"
+  _build "$1"
+  mv "$root/next" "$root/versions/$1"
+}
+
+# Install a version as it was before there were folders for versions.
+_install_original() {
+  _build "$1"
+  rm -rf "$root/neovim"
+  mv "$root/next" "$root/neovim"
+}
+
+_build() {
   mkdir -p "$root/next/bin" "$root/next/share"
   printf '#!/bin/sh\necho "NVIM %s"\necho "Build type: Release"\n' "$1" >"$root/next/bin/nvim"
   echo "$1" >"$root/next/share/runtime"
   ln -s runtime "$root/next/share/link"
-  # The folder of a release has the date of its build.
-  touch -t 202001010000 "$root/next/share/runtime" "$root/next/share" "$root/next"
   chmod +x "$root/next/bin/nvim"
-  rm -rf "$root/neovim"
-  mv "$root/next" "$root/neovim"
 }
 
 # As the update runs it: while an editor is open, and while none is.
@@ -80,47 +92,128 @@ _publish
 _assert_eq 'nothing happens without Neovim' '' "$(_versions)"
 _install v0.1.0
 _publish
-_assert_eq 'the installed version gets a folder' 'current v0.1.0 ' "$(_versions)"
-_assert_eq 'which is the current one' v0.1.0 "$(readlink "$root/versions/current")"
-_assert_eq 'it takes no space' yes \
-  "$([[ "$root/neovim/share/runtime" -ef "$root/versions/v0.1.0/share/runtime" ]] && echo yes)"
-touch "$root/versions/v0.1.0/mark"
-_publish
-_assert_eq 'an update without a new version changes nothing' yes \
-  "$([[ -e "$root/versions/v0.1.0/mark" ]] && echo yes)"
+_assert_eq 'the first version is the current one' v0.1.0 "$(readlink "$root/versions/current")"
+_assert_eq 'also where other tools look for it' v0.1.0 "$(cat "$root/neovim/share/runtime")"
 
-_install v0.2.0-dev+7
+_install v0.2.0
 _publish
-_assert_eq 'a new version waits while an editor is open' 'v0.1.0 v0.2.0-dev+7' \
+_assert_eq 'a new version waits while an editor is open' 'v0.1.0 v0.2.0' \
   "$(readlink "$root/versions/current") $(readlink "$root/versions/next")"
 _install v0.1.0
 _publish
-_assert_eq 'going back leaves nothing to wait for' 'current v0.1.0 v0.2.0-dev+7 ' "$(_versions)"
+_assert_eq 'going back leaves nothing to wait for' 'current v0.1.0 v0.2.0 ' "$(_versions)"
 _install v0.1.9
 _publish
-_install v0.2.0-dev+7
+_install v0.2.0
 _publish
-_assert_eq 'the last one waits' v0.2.0-dev+7 "$(readlink "$root/versions/next")"
+_assert_eq 'the last one waits' v0.2.0 "$(readlink "$root/versions/next")"
 _update
-_assert_eq 'then it becomes the current one' 'current v0.1.0 v0.2.0-dev+7 ' "$(_versions)"
-_assert_eq 'for the launcher' v0.2.0-dev+7 "$(readlink "$root/versions/current")"
-_assert_eq 'the files of the old one stay as they were' v0.1.0 "$(cat "$root/versions/v0.1.0/share/runtime")"
+_assert_eq 'then it becomes the current one' 'v0.2.0 v0.2.0' \
+  "$(readlink "$root/versions/current") $(cat "$root/neovim/share/runtime")"
+_assert_eq 'and nothing waits' no "$([[ -L "$root/versions/next" ]] && echo yes || echo no)"
+_install v0.1.0
+_update
+_assert_eq 'a pin that goes back starts the older version' v0.1.0 "$(readlink "$root/versions/current")"
 
-touch "$root/versions/v0.2.0-dev+7/mark"
-_install v0.2.0-dev+7
+lock=$HOME/.config/shdeps/hooks.d/neovim/neovim-build.lock
+echo v0.9.9 >"$lock"
 _update
-_assert_eq 'the same version installed again leaves its folder alone' yes \
+_assert_eq 'a pinned version that could not be installed changes nothing' v0.1.0 \
+  "$(readlink "$root/versions/current")"
+_install v0.2.0
+_publish
+echo v0.9.9 >"$lock"
+_update
+_assert_eq 'and a withdrawn one that waits does not start either' 'v0.1.0 no' \
+  "$(readlink "$root/versions/current") $([[ -L "$root/versions/next" ]] && echo yes || echo no)"
+_install v0.2.0
+_publish
+printf '#!/bin/sh\nexit 1\n' >"$root/versions/v0.2.0/bin/nvim"
+_update
+_assert_eq 'nor one that was damaged while it waited' v0.1.0 "$(readlink "$root/versions/current")"
+printf '#!/bin/sh\necho "NVIM v0.1.0"\n' >"$root/versions/v0.2.0/bin/nvim"
+_update
+_assert_eq 'nor another program in its place' v0.1.0 "$(readlink "$root/versions/current")"
+# A folder that would do if its name were not looked at.
+mkdir -p "$HOME/.local/share/x/bin"
+printf '#!/bin/sh\necho "NVIM ../../x"\n' >"$HOME/.local/share/x/bin/nvim"
+chmod +x "$HOME/.local/share/x/bin/nvim"
+echo ../../x >"$lock"
+_update
+_assert_eq 'nor does a pin that is no version' v0.1.0 "$(readlink "$root/versions/current")"
+rm "$lock"
+_update
+_assert_eq 'nor a missing one' v0.1.0 "$(readlink "$root/versions/current")"
+
+echo '=== Neovim versions: from before there were folders ==='
+_fixture
+_install_original v0.1.0-dev+7
+_publish
+_assert_eq 'the installed version gets a folder' 'current v0.1.0-dev+7 ' "$(_versions)"
+_assert_eq 'which is the current one' v0.1.0-dev+7 "$(readlink "$root/versions/current")"
+_assert_eq 'it takes no space' yes \
+  "$([[ "$root/neovim/share/runtime" -ef "$root/versions/v0.1.0-dev+7/share/runtime" ]] && echo yes)"
+touch "$root/versions/v0.1.0-dev+7/mark"
+_install v0.2.0
+_publish
+_assert_eq 'another update leaves that folder alone' yes \
   "$([[ -e "$root/versions/current/mark" ]] && echo yes)"
+_assert_eq 'an editor that is open keeps its files' v0.1.0-dev+7 "$(cat "$root/neovim/share/runtime")"
+_open_editor "$root/neovim"
+_update
+_assert_eq 'also one of another account' 'v0.1.0-dev+7 v0.2.0' \
+  "$(cat "$root/neovim/share/runtime") $(readlink "$root/versions/current")"
+_close_editor
+_update
+_assert_eq 'later the old folder leads to the current version' 'versions/current v0.2.0' \
+  "$(readlink "$root/neovim") $(cat "$root/neovim/share/runtime")"
+_assert_eq 'the way back is there' 'current previous v0.1.0-dev+7 v0.2.0 ' "$(_versions)"
+_assert_eq 'with its files' v0.1.0-dev+7 "$(cat "$root/versions/v0.1.0-dev+7/share/runtime")"
+rm "$root/neovim"
+_update
+_assert_eq 'an update killed before the link is there is made good' versions/current "$(readlink "$root/neovim")"
+rm -r "$root/neovim" "$root/versions/current"
+_install_original v0.1.5
+(set -euo pipefail && _nvim_version_prune "$root/versions")
+_assert_eq 'the old folder stays while no version is the current one' v0.1.5 "$(cat "$root/neovim/share/runtime")"
 
-mkdir -p "$root/versions/.new/half"
-_install 'broken text'
-_publish
-_assert_eq 'one that does not start is left alone' v0.2.0-dev+7 "$(readlink "$root/versions/current")"
-_assert_contains 'and the user is told' 'does not start' "$(cat "$warnings")"
+_fixture
+_install_original v0.1.0
+_install v0.2.0
+_update
+_assert_eq 'a host that gets everything in one update keeps its old version' \
+  'current previous v0.1.0 v0.2.0  v0.2.0' "$(_versions) $(readlink "$root/versions/current")"
+
+_fixture
+_install_original v0.2.0
+_install v0.1.0
+_install v0.2.0
+_update
+_update
+_assert_eq 'a host that has the pinned version already keeps the others until it changes' \
+  'current v0.1.0 v0.2.0  v0.2.0' "$(_versions) $(readlink "$root/versions/current")"
 _install v0.3.0
 _update
-_assert_eq 'what a killed update left is removed' 'current v0.2.0-dev+7 v0.3.0 ' "$(_versions)"
-_assert_eq 'and not used' no "$([[ -e "$root/versions/v0.3.0/half" ]] && echo yes || echo no)"
+_assert_eq 'and then the one before' 'current previous v0.2.0 v0.3.0 ' "$(_versions)"
+echo previous >"$HOME/.config/nvim/keep-version"
+_update
+_assert_eq 'keep-version cannot name a link' 'v0.3.0 v0.2.0' \
+  "$(readlink "$root/versions/current") $(readlink "$root/versions/previous")"
+rm "$HOME/.config/nvim/keep-version"
+
+_fixture
+_install v0.1.0
+_update
+rm "$root/neovim"
+mkdir -p "$root/versions/.new/half"
+_install_original 'broken text'
+_publish
+_assert_eq 'one that does not start is left alone' 'current v0.1.0 ' "$(_versions)"
+_assert_contains 'and the user is told' 'does not start' "$(cat "$warnings")"
+_install_original v0.0.9
+_publish
+_assert_eq 'what a killed update left is not used' 'current v0.0.9 v0.1.0  no' \
+  "$(_versions) $([[ -e "$root/versions/v0.0.9/half" ]] && echo yes || echo no)"
 
 _fixture
 mkdir -p "$root/neovim/bin"
@@ -131,21 +224,16 @@ _publish
 _assert_eq 'a version of a package manager is left to it' '' "$(_versions)"
 
 _fixture
-_install v0.1.0
-_publish
-_install v0.2.0
+_install_original v0.2.0
 (
   # shellcheck disable=SC2329 # The hook calls it.
   cp() { [[ "$1" != -al ]] && command cp "$@"; }
-  _update
+  _publish
 )
 _assert_eq 'a file system without hard links gets a copy' 'v0.2.0 v0.2.0' \
   "$(readlink "$root/versions/current") $(cat "$root/versions/current/share/runtime")"
 _assert_eq 'with its links' runtime "$(readlink "$root/versions/current/share/link")"
-touch "$root/versions/v0.2.0/mark"
-_update
-_assert_eq 'and not again with each update' yes "$([[ -e "$root/versions/current/mark" ]] && echo yes)"
-_install v0.3.0
+_install_original v0.3.0
 (
   # shellcheck disable=SC2329 # The hook calls it.
   cp() { mkdir -p "$3/half" && return 1; }
@@ -159,40 +247,63 @@ echo '=== Neovim versions: what stays ==='
 _fixture
 _open_editor "$root/versions/v0.0.1"
 echo 0.0.2 >"$HOME/.config/nvim/keep-version"
-mkdir -p "$root/versions/.old/half"
-day=1
-for version in v0.0.1 v0.0.2 v0.0.3 v0.0.4; do
-  mkdir -p "$root/versions/$version"
-  touch -t "2020020${day}0000" "$root/versions/$version"
-  day=$((day + 1))
+mkdir -p "$root/versions/.old/half" "$root/versions/.download"
+for version in v0.0.2 v0.0.3 v0.0.4; do
+  _install "$version"
 done
 _install v0.1.0
 _publish
 _update
-_assert_eq 'the last two versions stay, the kept one, and one that runs' \
-  'current v0.0.1 v0.0.2 v0.0.4 v0.1.0 ' "$(_versions)"
-_assert_eq 'what a killed removal left is gone' no \
-  "$([[ -e "$root/versions/.old" ]] && echo yes || echo no)"
+_assert_eq 'the current version stays, the kept one, and one that runs' \
+  'current previous v0.0.1 v0.0.2 v0.1.0 ' "$(_versions)"
+_assert_eq 'what a killed removal or installation left is gone' no \
+  "$([[ -e "$root/versions/.old" || -e "$root/versions/.download" ]] && echo yes || echo no)"
 _close_editor
 rm "$HOME/.config/nvim/keep-version"
 _install v0.2.0
 _update
-_assert_eq 'later only the last two' 'current v0.1.0 v0.2.0 ' "$(_versions)"
+_assert_eq 'later only the current one and the one before' 'current previous v0.1.0 v0.2.0 ' "$(_versions)"
 _install v0.3.0
 _publish
 _install v0.4.0
 _publish
 _assert_eq 'nothing is removed while an editor is open' \
-  'current next v0.1.0 v0.2.0 v0.3.0 v0.4.0 ' "$(_versions)"
+  'current next previous v0.1.0 v0.2.0 v0.3.0 v0.4.0 ' "$(_versions)"
 _update
-_install v0.3.0
-_update
+_assert_eq 'after that, the one before stays, not one that never ran' \
+  'current previous v0.2.0 v0.4.0 ' "$(_versions)"
 _install v0.5.0
-_update
-_assert_eq 'after going back, the one that was used last' 'current v0.3.0 v0.5.0 ' "$(_versions)"
+_publish
 _install v0.6.0
+_publish
+_install v0.4.0
 _update
+_assert_eq 'a pin that was taken back changes nothing' \
+  'v0.4.0 v0.2.0 current previous v0.2.0 v0.4.0 ' \
+  "$(readlink "$root/versions/current") $(readlink "$root/versions/previous") $(_versions)"
+echo 0.2.0 >"$HOME/.config/nvim/keep-version"
+for version in v0.5.0 v0.6.0 v0.7.0; do
+  _install "$version"
+  _update
+done
+rm "$HOME/.config/nvim/keep-version"
+_update
+_assert_eq 'who no longer stays on a version can still go back to it' \
+  'v0.7.0 current previous v0.2.0 v0.7.0 ' "$(readlink "$root/versions/current") $(_versions)"
+_install v0.8.0
+_publish
+ln -sfn v0.7.0 "$root/versions/previous"
+rm "$root/versions/next"
 _install v0.7.0
+_update
+_assert_eq 'an update killed in the middle removes nothing' \
+  'current previous v0.2.0 v0.7.0 v0.8.0 ' "$(_versions)"
+_install v0.8.0
+_update
+_assert_eq 'until the next one is complete' \
+  'v0.8.0 v0.7.0 current previous v0.7.0 v0.8.0 ' \
+  "$(readlink "$root/versions/current") $(readlink "$root/versions/previous") $(_versions)"
+_install v0.9.0
 (
   # shellcheck disable=SC2329 # The hook calls it.
   rm() { [[ "$2" != */.old || ! -d "$2" ]] && command rm "$@"; }
@@ -213,7 +324,7 @@ for version in v0.1.0 v0.2.0 v0.3.0; do
   _update
 done
 _assert_eq 'the version of an editor stays also when HOME is a link' \
-  'current v0.0.1 v0.2.0 v0.3.0 ' "$(_versions)"
+  'current previous v0.0.1 v0.2.0 v0.3.0 ' "$(_versions)"
 _install v0.4.0
 (
   # An editor of another account: the system does not name its program.
@@ -222,7 +333,7 @@ _install v0.4.0
   _update
 )
 _assert_eq 'nothing is removed while an editor cannot be read' \
-  'current v0.0.1 v0.2.0 v0.3.0 v0.4.0 ' "$(_versions)"
+  'current previous v0.0.1 v0.2.0 v0.3.0 v0.4.0 ' "$(_versions)"
 _close_editor
 # One that has ended, whose parent never asks for it.
 (
@@ -237,7 +348,7 @@ for ((i = 0; i < 1000; i++)); do
   sleep 0.01
 done
 _update
-_assert_eq 'one that has ended does not count' 'current v0.3.0 v0.4.0 ' "$(_versions)"
+_assert_eq 'one that has ended does not count' 'current previous v0.3.0 v0.4.0 ' "$(_versions)"
 kill "$parent"
 wait "$parent" 2>/dev/null
 
@@ -256,20 +367,30 @@ echo 'termnav_nvim_try_reuse() { return 1; }' >"$HOME/provider.sh"
 # test/run replaces the lookup by one that asks this variable.
 export NVIM_LAUNCHER_PROVIDER=$HOME/provider.sh
 _started() { PATH="$HOME/.local/bin:$PATH" "$launcher" --version 2>&1 | head -n 1; }
-_assert_eq 'the launcher starts the current version' 'NVIM v0.2.0' "$(_started)"
+_assert_eq 'the launcher starts the current previous version' 'NVIM v0.2.0' "$(_started)"
 _install v0.3.0
-_assert_eq 'also while an update has not finished' 'NVIM v0.2.0' "$(_started)"
+_publish
+_assert_eq 'also while a new one waits' 'NVIM v0.2.0' "$(_started)"
 printf 'v0.1.0' >"$HOME/.config/nvim/keep-version"
 _assert_eq 'one line stays on an older version' 'NVIM v0.1.0' "$(_started)"
 _update
 _assert_eq 'also after an update' 'NVIM v0.1.0' "$(_started)"
+printf '#!/bin/sh\nexit 1\n' >"$root/versions/v0.3.0/bin/nvim"
+_assert_eq 'also when the current previous version is broken' 'NVIM v0.1.0' "$(_started)"
+mkdir -p "$root/versions/v0.2.0/bin"
+printf '#!/bin/sh\necho "NVIM v0.2.0"\n' >"$root/versions/v0.2.0/bin/nvim"
+chmod +x "$root/versions/v0.2.0/bin/nvim"
 echo 0.2.0 >"$HOME/.config/nvim/keep-version"
 _assert_eq 'its v is optional' 'NVIM v0.2.0' "$(_started)"
+printf '#!/bin/sh\necho "NVIM v0.3.0"\n' >"$root/versions/v0.3.0/bin/nvim"
+echo previous >"$HOME/.config/nvim/keep-version"
+_assert_eq 'the name of a link is no version' 'NVIM v0.3.0' "$(_started)"
 echo v9.9.9 >"$HOME/.config/nvim/keep-version"
 _assert_eq 'a version that is not there does not keep Neovim from starting' 'NVIM v0.3.0' "$(_started)"
 : >"$HOME/.config/nvim/keep-version"
 _assert_eq 'nor does an empty file' 'NVIM v0.3.0' "$(_started)"
-rm -r "$root/versions"
+rm -r "$root/versions" "$root/neovim"
+_install_original v0.3.0
 _assert_eq 'without versions it starts the installed one' 'NVIM v0.3.0' "$(_started)"
 
 echo '=== Neovim versions: hook ==='
@@ -305,7 +426,8 @@ rm "$HOME/.config/nvim/keep-version"
 _merge closed
 unset SHDEPS_RELEASE_DIR
 _assert_eq 'the next update without an editor starts it, also offline' v0.2.0 "$(readlink "$root/versions/current")"
-rm -r "$root/versions"
+rm -r "$root/versions" "$root/neovim"
+_install_original v0.3.0
 : >"$root/versions"
 _merge closed 2>/dev/null
 _assert_eq 'a version that cannot be made ready does not stop the update' 0 $?

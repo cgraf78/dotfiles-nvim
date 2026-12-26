@@ -568,6 +568,22 @@ LUA
   fi
 }
 
+# Report version $1, and whether it is the one that all Linux hosts use. It is not
+# while a new one waits for the last editor to close.
+_dr_check_nvim_version() {
+  local version=$1 pin="" kept=""
+  { read -r pin _ <"$HOME/.config/shdeps/hooks.d/neovim/neovim-build.lock"; } 2>/dev/null || :
+  { read -r kept <"$HOME/.config/nvim/keep-version"; } 2>/dev/null || :
+  if [[ -z $pin || $version == "$pin" || ! ${OSTYPE:-} =~ ^linux-(gnu|musl) ]]; then
+    _dr_ok "nvim installed" "$version"
+  elif [[ ${kept#v} == "${version#v}" ]]; then
+    _dr_ok "nvim installed" "$version, held by keep-version; other hosts use $pin"
+  else
+    _dr_warn "nvim is not the version that other hosts use" \
+      "$version instead of $pin; close every nvim, then run dot update"
+  fi
+}
+
 _dr_check_nvim() {
   local version_output version_dir
 
@@ -592,7 +608,7 @@ _dr_check_nvim() {
   fi
   rm -rf "$version_dir" 2>/dev/null || true
   version_output=${version_output%%$'\n'*}
-  _dr_ok "nvim installed" "${version_output#NVIM }"
+  _dr_check_nvim_version "${version_output#NVIM }"
 
   _DR_NVIM_TIMEOUT_BIN=''
   if command -v timeout >/dev/null 2>&1; then

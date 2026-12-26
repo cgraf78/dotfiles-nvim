@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Choose the version of Neovim that all Linux hosts use: write neovim-build.lock.
+# How a new version gets to the hosts is in docs/commands.md.
+
+set -euo pipefail
+
+usage='usage: tools/pin-neovim [--check | VERSION]'
+lock=${BASH_SOURCE[0]%/*}/../home/.config/shdeps/hooks.d/neovim/neovim-build.lock
+
+(($# <= 1)) || {
+  echo "$usage" >&2
+  exit 2
+}
+case "${1:-}" in
+  '' | --check) release=latest ;;
+  v[0-9]*.[0-9]*.[0-9]*) release=tags/$1 ;;
+  *)
+    echo "$usage" >&2
+    exit 2
+    ;;
+esac
+
+read -r pinned _ <"$lock"
+# GitHub computes the checksum of each file when it is uploaded. A release that
+# lacks a file or a checksum gives fewer lines.
+new=$(gh api "repos/neovim/neovim/releases/$release" | jq -r '
+  select((.draft or .prerelease | not) and (.tag_name | test("^v[0-9]+[.][0-9]+[.][0-9]+$")))
+  | "\(.tag_name) neovim/neovim \(.tag_name)",
+    (("linux-x86_64", "linux-arm64", "macos-x86_64", "macos-arm64") as $system
+     | .assets[] | select(.name == "nvim-\($system).tar.gz")
+     | (.digest // "" | capture("^sha256:(?<sum>[0-9a-f]{64})$").sum) as $sum
+     | "\($system) \($sum)")')
+[[ $(wc -l <<<"$new") -eq 5 ]] || {
+  echo "pin-neovim: this release does not have every build with its checksum" >&2
+  exit 1
+}
+
+version=${new%% *}
+if [[ ${1:-} == --check ]]; then
+  if [[ $version != "$pinned" ]]; then
+    echo "Neovim $version is released; the dotfiles use $pinned"
+    exit 1
+  fi
+  exit 0
+fi
+printf '%s\n' "$new" >"$lock.new"
+mv "$lock.new" "$lock"
+echo "Neovim: $pinned -> $version"

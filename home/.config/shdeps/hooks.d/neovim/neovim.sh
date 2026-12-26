@@ -4,20 +4,72 @@
 # binary, it is the tmux-aware wrapper that decides whether a simple file open
 # should reuse an existing Neovim pane before delegating to the real editor.
 #
-# That makes Neovim a special shdeps case, like Git. A normal pkg or
-# github:release dep links its command directly into SHDEPS_BIN_DIR, which would
-# overwrite or compete with the launcher path. This hook keeps that public path
-# reserved for dotfiles and installs the real binary at the fixed private target
-# to which the launcher delegates:
+# That makes Neovim a special shdeps case, like Git. A normal pkg dep links its
+# command directly into SHDEPS_BIN_DIR, which would overwrite or compete with the
+# launcher path. This hook keeps that public path reserved for dotfiles.
+#
+# On Linux it installs the version that neovim-build.lock names, up as well as
+# down, into a folder of its own:
+#
+#   $(shdeps_install_dir)/neovim/versions/VERSION
+#
+# It never touches the folder of another version, from which an editor may run.
+# The merge hook nvim.sh decides when the launcher starts the new one. Homebrew
+# and Termux bring their own version, and the hook links it at the fixed place
 #
 #   $(shdeps_install_dir)/neovim/neovim/bin/nvim
-#
-# The dependency is still named neovim/neovim on purpose. Older Linux installs
-# used that same manifest name for github:release, so keeping the name prevents
-# shdeps prune from treating the previous install as an orphan during migration.
+
+_NEOVIM_LOCK=${BASH_SOURCE[0]%/*}/neovim-build.lock
 
 _neovim_real_bin() {
   printf '%s/neovim/neovim/bin/nvim\n' "$(shdeps_install_dir)"
+}
+
+_neovim_is_packaged() {
+  shdeps_platform_match android || shdeps_platform_match macos
+}
+
+# Whether program $1 starts, as version $2 if given. Executability alone is not
+# enough: a link can point to a package that is gone, and a build can be too new
+# for the system.
+_neovim_runs() {
+  local reported
+  [[ -x "$1" && ! -d "$1" ]] || return 1
+  reported=$("$1" --version 2>/dev/null) || return 1
+  [[ -z "${2:-}" || "${reported%%$'\n'*}" == "NVIM $2" ]]
+}
+
+# Set NEOVIM_VERSIONS to the folder of the versions, NEOVIM_PIN to the version of
+# the lock file, and NEOVIM_FILE and NEOVIM_SHA to the build for this machine.
+_neovim_pin() {
+  local tag extra label
+  NEOVIM_VERSIONS=$(shdeps_install_dir)/neovim/versions
+  IFS=' ' read -r NEOVIM_PIN _ tag extra <"$_NEOVIM_LOCK" || return 1
+  [[ "$NEOVIM_PIN" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$tag" == "$NEOVIM_PIN" && -z "$extra" ]] || return 1
+  case "$(uname -m)" in
+    x86_64 | amd64) label=linux-x86_64 ;;
+    aarch64 | arm64) label=linux-arm64 ;;
+    *) return 1 ;;
+  esac
+  NEOVIM_FILE=nvim-$label.tar.gz
+  NEOVIM_SHA=$(awk -v label="$label" '$1 == label && NF == 2 { print $2 }' "$_NEOVIM_LOCK") || return 1
+  [[ "$NEOVIM_SHA" =~ ^[0-9a-f]{64}$ ]]
+}
+
+# With SHDEPS_RELEASE_DIR, Shdeps takes releases from a local folder instead of
+# GitHub, for a machine without internet access, and so does this hook. Set REPLY
+# to the place of the pinned build there, or fail when Shdeps downloads.
+_neovim_folder_file() {
+  [[ -n "${SHDEPS_RELEASE_DIR:-}" ]] || return 1
+  REPLY=${SHDEPS_RELEASE_DIR%/}/neovim/neovim/$NEOVIM_PIN/$NEOVIM_FILE
+}
+
+# Set REPLY to the program that the launcher starts without `keep-version`.
+_neovim_started() {
+  for REPLY in "$NEOVIM_VERSIONS/current/bin/nvim" "$(_neovim_real_bin)"; do
+    _neovim_runs "$REPLY" && return 0
+  done
+  return 1
 }
 
 _neovim_brew_bin() {
@@ -40,35 +92,103 @@ _neovim_termux_bin() {
   printf '%s\n' "$bin"
 }
 
-_neovim_release_install() {
-  local target=$1
-  local link_target
-  link_target="${target}.shdeps-link"
-  rm -f "$link_target"
-  shdeps_github_release_install neovim/neovim nvim neovim/neovim "$link_target" || return 1
-  rm -f "$link_target"
+# Say why the pinned build was not installed: $1. With $2, the file itself is the
+# reason, and the next updates, one every half hour, do not download it again soon.
+_neovim_give_up() {
+  shdeps_warn "  Neovim: $NEOVIM_PIN $1"
+  [[ -z "${2:-}" ]] || printf '%s\n' "$NEOVIM_PIN $NEOVIM_SHA" "$1" >"$NEOVIM_VERSIONS/.failed"
+  return 1
 }
 
-exists() {
-  local bin
-  bin=$(_neovim_real_bin)
-  [[ -x "$bin" && ! -d "$bin" ]] || return 1
+# Install the pinned build beside the other versions. Whatever fails here leaves
+# those as they are, and says so in one line. In a subshell for its trap.
+_neovim_install_pinned() (
+  if ! _neovim_pin; then
+    shdeps_warn "  Neovim: neovim-build.lock names no build for this machine"
+    return 1
+  fi
+  if [[ -z "${SHDEPS_RELEASE_DIR:-}" && -n "$(find "$NEOVIM_VERSIONS/.failed" -mmin -360 2>/dev/null)" ]]; then
+    { read -r failed && read -r reason; } <"$NEOVIM_VERSIONS/.failed"
+    if [[ "$failed" == "$NEOVIM_PIN $NEOVIM_SHA" ]]; then
+      _neovim_give_up "$reason; the next download is 6 hours after the last"
+      return
+    fi
+  fi
+  # Updates run one at a time, so a leftover with this name is from a killed one.
+  staged=$NEOVIM_VERSIONS/.download
+  if ! { rm -rf "$staged" && mkdir -p "$staged/new"; } 2>/dev/null; then
+    _neovim_give_up "was not installed: $NEOVIM_VERSIONS cannot be written"
+    return
+  fi
+  trap 'rm -rf "$staged"' EXIT
+  if _neovim_folder_file; then
+    if ! cp "$REPLY" "$staged/$NEOVIM_FILE" 2>/dev/null; then
+      _neovim_give_up "is not in the release folder"
+      return
+    fi
+  elif ! error=$(curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error \
+    --connect-timeout 10 --speed-limit 1024 --speed-time 30 --max-time 240 --output "$staged/$NEOVIM_FILE" \
+    "https://github.com/neovim/neovim/releases/download/$NEOVIM_PIN/$NEOVIM_FILE" 2>&1); then
+    _neovim_give_up "could not be downloaded: ${error##*$'\n'}"
+    return
+  fi
+  sum=$(sha256sum <"$staged/$NEOVIM_FILE") || sum=""
+  if [[ "${sum%% *}" != "$NEOVIM_SHA" ]]; then
+    _neovim_give_up "was not installed: its checksum is not the one in neovim-build.lock" for-now
+    return
+  fi
+  # -o: as root, too, the files belong to who installs them.
+  if ! tar -xzo -f "$staged/$NEOVIM_FILE" -C "$staged/new" --strip-components=1 2>/dev/null; then
+    _neovim_give_up "could not be unpacked; is the disk full?"
+    return
+  fi
+  if ! _neovim_runs "$staged/new/bin/nvim" "$NEOVIM_PIN"; then
+    _neovim_give_up "was not installed: it does not start on this machine" for-now
+    return
+  fi
+  # A folder of this version that is there is damaged, or `exists` had found it.
+  if [[ -e "$NEOVIM_VERSIONS/$NEOVIM_PIN" ]]; then
+    mv -T "$NEOVIM_VERSIONS/$NEOVIM_PIN" "$staged/damaged" 2>/dev/null || :
+  fi
+  if ! mv -T "$staged/new" "$NEOVIM_VERSIONS/$NEOVIM_PIN" 2>/dev/null; then
+    _neovim_give_up "was not installed: $NEOVIM_VERSIONS cannot be written"
+    return
+  fi
+  # The first Neovim of a host has nothing to wait for.
+  _neovim_started || ln -sfn "$NEOVIM_PIN" "$NEOVIM_VERSIONS/current"
+)
 
-  # Executability alone is not enough here: stale symlinks can remain valid at
-  # the filesystem layer while pointing to a removed package-manager payload.
-  # Asking Neovim for its version proves the launcher target can actually run.
-  "$bin" --version >/dev/null 2>&1
+exists() {
+  if _neovim_is_packaged; then
+    _neovim_runs "$(_neovim_real_bin)"
+    return
+  fi
+  _neovim_pin || return 1
+  _neovim_runs "$NEOVIM_VERSIONS/$NEOVIM_PIN/bin/nvim" "$NEOVIM_PIN" && return 0
+  # Whoever filled the folder left Neovim out, so the version that is here stays.
+  _neovim_folder_file && [[ ! -e "$REPLY" ]] && _neovim_started
 }
 
 version() {
-  local bin
-  bin=$(_neovim_real_bin)
-  [[ -x "$bin" && ! -d "$bin" ]] || return 1
-  "$bin" --version 2>/dev/null | awk 'NR == 1 { print $2; exit }'
+  if _neovim_is_packaged; then
+    REPLY=$(_neovim_real_bin)
+    _neovim_runs "$REPLY" || return 1
+  elif _neovim_pin && _neovim_runs "$NEOVIM_VERSIONS/$NEOVIM_PIN/bin/nvim" "$NEOVIM_PIN"; then
+    # It is installed, even if the launcher starts it only after a later update.
+    printf '%s\n' "$NEOVIM_PIN"
+    return 0
+  else
+    _neovim_started || return 1
+  fi
+  "$REPLY" --version 2>/dev/null | awk 'NR == 1 { print $2; exit }'
 }
 
 install() {
   local target
+  if ! _neovim_is_packaged; then
+    _neovim_install_pinned
+    return
+  fi
   target=$(_neovim_real_bin)
   mkdir -p "$(dirname "$target")" || return 1
 
@@ -81,27 +201,13 @@ install() {
     return 0
   fi
 
-  case "$(shdeps_pkg_mgr)" in
-    brew)
-      if ! brew list neovim >/dev/null 2>&1; then
-        shdeps_pkg_install_for_mgr brew:neovim || return 1
-      fi
+  if ! brew list neovim >/dev/null 2>&1; then
+    shdeps_pkg_install_for_mgr brew:neovim || return 1
+  fi
 
-      local brew_bin
-      brew_bin=$(_neovim_brew_bin) || return 1
-      ln -sf "$brew_bin" "$target"
-      ;;
-    *)
-      # Linux and other non-Homebrew platforms use the upstream release asset,
-      # but the optional bin_path normally creates a symlink. The real binary
-      # already lands at $target inside shdeps' managed install tree, so asking
-      # old Bash shdeps to link $target -> $target trips GNU ln's same-file
-      # guard. Use a disposable side link as the API target, then remove it.
-      # New Rust shdeps can handle the self-link case, but this keeps cached
-      # legacy source installs from breaking during migration.
-      _neovim_release_install "$target"
-      ;;
-  esac
+  local brew_bin
+  brew_bin=$(_neovim_brew_bin) || return 1
+  ln -sf "$brew_bin" "$target"
 }
 
 uninstall() {
