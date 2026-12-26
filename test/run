@@ -87,17 +87,15 @@ for command_name in "${required_commands[@]}"; do
   }
   ln -s "$command_path" "$controlled_bin/$command_name"
 done
-# The suite of the Neovim install hook unpacks builds, on Linux only.
-if [[ $(uname -s) == Linux ]]; then
-  for command_name in gzip sha256sum tar; do
-    for command_root in "${system_roots[@]}"; do
-      if [[ -x $command_root/$command_name && ! -d $command_root/$command_name ]]; then
-        ln -s "$command_root/$command_name" "$controlled_bin/$command_name"
-        break
-      fi
-    done
+# The suite of the Neovim install hook unpacks builds. A Mac has shasum in these roots.
+for command_name in gzip sha256sum shasum tar; do
+  for command_root in "${system_roots[@]}"; do
+    if [[ -x $command_root/$command_name && ! -d $command_root/$command_name ]]; then
+      ln -s "$command_root/$command_name" "$controlled_bin/$command_name"
+      break
+    fi
   done
-fi
+done
 # The full editor suite uses ldd only to distinguish glibc from unsupported
 # Linux libc variants. It is deliberately optional on macOS and Android.
 for command_root in "${system_roots[@]}"; do

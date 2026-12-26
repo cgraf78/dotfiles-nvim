@@ -8,16 +8,20 @@
 # command directly into SHDEPS_BIN_DIR, which would overwrite or compete with the
 # launcher path. This hook keeps that public path reserved for dotfiles.
 #
-# On Linux it installs the version that neovim-build.lock names, up as well as
+# It installs the version that neovim-build.lock names, up as well as
 # down, into a folder of its own:
 #
 #   $(shdeps_install_dir)/neovim/versions/VERSION
 #
 # It never touches the folder of another version, from which an editor may run.
-# The merge hook nvim.sh decides when the launcher starts the new one. Homebrew
-# and Termux bring their own version, and the hook links it at the fixed place
+# The merge hook nvim.sh decides when the launcher starts the new one. Where a Mac
+# refuses it until the user approves it, Homebrew's Neovim is the one that starts.
+# Termux brings its own version, and the hook links it at the fixed place
 #
 #   $(shdeps_install_dir)/neovim/neovim/bin/nvim
+
+# shellcheck source=start.sh
+. "${BASH_SOURCE[0]%/*}/start.sh" || return
 
 _NEOVIM_LOCK=${BASH_SOURCE[0]%/*}/neovim-build.lock
 
@@ -25,34 +29,21 @@ _neovim_real_bin() {
   printf '%s/neovim/neovim/bin/nvim\n' "$(shdeps_install_dir)"
 }
 
-_neovim_is_packaged() {
-  shdeps_platform_match android || shdeps_platform_match macos
-}
-
-# Whether program $1 starts, as version $2 if given. Executability alone is not
-# enough: a link can point to a package that is gone, and a build can be too new
-# for the system.
-_neovim_runs() {
-  local reported
-  [[ -x "$1" && ! -d "$1" ]] || return 1
-  reported=$("$1" --version 2>/dev/null) || return 1
-  [[ -z "${2:-}" || "${reported%%$'\n'*}" == "NVIM $2" ]]
-}
-
 # Set NEOVIM_VERSIONS to the folder of the versions, NEOVIM_PIN to the version of
 # the lock file, and NEOVIM_FILE and NEOVIM_SHA to the build for this machine.
 _neovim_pin() {
-  local tag extra label
+  local tag extra system=linux
+  [[ "$OSTYPE" != darwin* ]] || system=macos
   NEOVIM_VERSIONS=$(shdeps_install_dir)/neovim/versions
   IFS=' ' read -r NEOVIM_PIN _ tag extra <"$_NEOVIM_LOCK" || return 1
   [[ "$NEOVIM_PIN" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$tag" == "$NEOVIM_PIN" && -z "$extra" ]] || return 1
   case "$(uname -m)" in
-    x86_64 | amd64) label=linux-x86_64 ;;
-    aarch64 | arm64) label=linux-arm64 ;;
+    x86_64 | amd64) system+=-x86_64 ;;
+    aarch64 | arm64) system+=-arm64 ;;
     *) return 1 ;;
   esac
-  NEOVIM_FILE=nvim-$label.tar.gz
-  NEOVIM_SHA=$(awk -v label="$label" '$1 == label && NF == 2 { print $2 }' "$_NEOVIM_LOCK") || return 1
+  NEOVIM_FILE=nvim-$system.tar.gz
+  NEOVIM_SHA=$(awk -v build="$system" '$1 == build && NF == 2 { print $2 }' "$_NEOVIM_LOCK") || return 1
   [[ "$NEOVIM_SHA" =~ ^[0-9a-f]{64}$ ]]
 }
 
@@ -64,21 +55,16 @@ _neovim_folder_file() {
   REPLY=${SHDEPS_RELEASE_DIR%/}/neovim/neovim/$NEOVIM_PIN/$NEOVIM_FILE
 }
 
-# Set REPLY to the program that the launcher starts without `keep-version`.
+# Set REPLY to the program that the launcher starts without `keep-version`. One about
+# which Santa gives no answer counts: it is in use.
 _neovim_started() {
+  local rc
   for REPLY in "$NEOVIM_VERSIONS/current/bin/nvim" "$(_neovim_real_bin)"; do
-    _neovim_runs "$REPLY" && return 0
+    rc=0
+    _neovim_runs "$REPLY" || rc=$?
+    ((rc != 0 && rc != 3)) || return 0
   done
   return 1
-}
-
-_neovim_brew_bin() {
-  command -v brew >/dev/null 2>&1 || return 1
-
-  local prefix
-  prefix=$(brew --prefix neovim 2>/dev/null) || return 1
-  [[ -x "$prefix/bin/nvim" && ! -d "$prefix/bin/nvim" ]] || return 1
-  printf '%s/bin/nvim\n' "$prefix"
 }
 
 _neovim_termux_bin() {
@@ -103,9 +89,17 @@ _neovim_give_up() {
 # Install the pinned build beside the other versions. Whatever fails here leaves
 # those as they are, and says so in one line. In a subshell for its trap.
 _neovim_install_pinned() (
+  allowed=0
   if ! _neovim_pin; then
     shdeps_warn "  Neovim: neovim-build.lock names no build for this machine"
     return 1
+  fi
+  # It can be here already and wait. Shdeps still asks for it when nothing else starts,
+  # or with --reinstall.
+  _neovim_allowed "$NEOVIM_VERSIONS/$NEOVIM_PIN/bin/nvim" || allowed=$?
+  if ((allowed)); then
+    _neovim_started || _neovim_wait "$allowed"
+    return
   fi
   if [[ -z "${SHDEPS_RELEASE_DIR:-}" && -n "$(find "$NEOVIM_VERSIONS/.failed" -mmin -360 2>/dev/null)" ]]; then
     { read -r failed && read -r reason; } <"$NEOVIM_VERSIONS/.failed"
@@ -132,8 +126,7 @@ _neovim_install_pinned() (
     _neovim_give_up "could not be downloaded: ${error##*$'\n'}"
     return
   fi
-  sum=$(sha256sum <"$staged/$NEOVIM_FILE") || sum=""
-  if [[ "${sum%% *}" != "$NEOVIM_SHA" ]]; then
+  if [[ "$(_neovim_sha256 "$staged/$NEOVIM_FILE")" != "$NEOVIM_SHA" ]]; then
     _neovim_give_up "was not installed: its checksum is not the one in neovim-build.lock" for-now
     return
   fi
@@ -142,72 +135,95 @@ _neovim_install_pinned() (
     _neovim_give_up "could not be unpacked; is the disk full?"
     return
   fi
-  if ! _neovim_runs "$staged/new/bin/nvim" "$NEOVIM_PIN"; then
+  # One that may not start stays here until it is approved. The merge hook says so.
+  _neovim_runs "$staged/new/bin/nvim" "$NEOVIM_PIN" || allowed=$?
+  if ((allowed == 1)); then
     _neovim_give_up "was not installed: it does not start on this machine" for-now
     return
   fi
   # A folder of this version that is there is damaged, or `exists` had found it.
   if [[ -e "$NEOVIM_VERSIONS/$NEOVIM_PIN" ]]; then
-    mv -T "$NEOVIM_VERSIONS/$NEOVIM_PIN" "$staged/damaged" 2>/dev/null || :
+    _neovim_rename "$NEOVIM_VERSIONS/$NEOVIM_PIN" "$staged/damaged" 2>/dev/null || :
   fi
-  if ! mv -T "$staged/new" "$NEOVIM_VERSIONS/$NEOVIM_PIN" 2>/dev/null; then
+  if ! _neovim_rename "$staged/new" "$NEOVIM_VERSIONS/$NEOVIM_PIN" 2>/dev/null; then
     _neovim_give_up "was not installed: $NEOVIM_VERSIONS cannot be written"
     return
   fi
+  _neovim_started && return
   # The first Neovim of a host has nothing to wait for.
-  _neovim_started || ln -sfn "$NEOVIM_PIN" "$NEOVIM_VERSIONS/current"
+  if ((allowed)); then
+    _neovim_wait "$allowed"
+  else
+    ln -sfn "$NEOVIM_PIN" "$NEOVIM_VERSIONS/current"
+  fi
 )
 
+# The pinned build is here and may not start, for reason $1 of _neovim_allowed, and
+# nothing else does.
+_neovim_wait() {
+  if (($1 == 3)); then
+    _neovim_give_up "waits: Santa did not say whether it may start"
+  else
+    _neovim_use_homebrew || _neovim_give_up "waits for its approval, and Homebrew has no Neovim that starts"
+  fi
+}
+
+# Let the launcher start Homebrew's Neovim, on a Mac that refuses the pinned one and has
+# no other.
+_neovim_use_homebrew() {
+  local prefix
+  brew list neovim >/dev/null 2>&1 || shdeps_pkg_install_for_mgr brew:neovim || return 1
+  prefix=$(brew --prefix neovim 2>/dev/null) && _neovim_runs "$prefix/bin/nvim" || return 1
+  mkdir -p "$NEOVIM_VERSIONS/homebrew/bin" &&
+    ln -sf "$prefix/bin/nvim" "$NEOVIM_VERSIONS/homebrew/bin/nvim" &&
+    ln -sfn homebrew "$NEOVIM_VERSIONS/current"
+}
+
 exists() {
-  if _neovim_is_packaged; then
+  local rc=0
+  if shdeps_platform_match android; then
     _neovim_runs "$(_neovim_real_bin)"
     return
   fi
   _neovim_pin || return 1
-  _neovim_runs "$NEOVIM_VERSIONS/$NEOVIM_PIN/bin/nvim" "$NEOVIM_PIN" && return 0
+  _neovim_runs "$NEOVIM_VERSIONS/$NEOVIM_PIN/bin/nvim" "$NEOVIM_PIN" || rc=$?
+  case $rc in
+    0 | 3) return 0 ;;
+    # It is here and waits for its approval. Another download would not change that.
+    2) _neovim_started && return 0 ;;
+  esac
   # Whoever filled the folder left Neovim out, so the version that is here stays.
   _neovim_folder_file && [[ ! -e "$REPLY" ]] && _neovim_started
 }
 
 version() {
-  if _neovim_is_packaged; then
+  local rc=0
+  if shdeps_platform_match android; then
     REPLY=$(_neovim_real_bin)
     _neovim_runs "$REPLY" || return 1
-  elif _neovim_pin && _neovim_runs "$NEOVIM_VERSIONS/$NEOVIM_PIN/bin/nvim" "$NEOVIM_PIN"; then
-    # It is installed, even if the launcher starts it only after a later update.
-    printf '%s\n' "$NEOVIM_PIN"
-    return 0
   else
-    _neovim_started || return 1
+    _neovim_pin && _neovim_runs "$NEOVIM_VERSIONS/$NEOVIM_PIN/bin/nvim" "$NEOVIM_PIN" || rc=$?
+    if ((rc == 0 || rc == 3)); then
+      # It is installed, even if the launcher starts it only after a later update.
+      printf '%s\n' "$NEOVIM_PIN"
+      return 0
+    fi
+    _neovim_started && _neovim_allowed "$REPLY" || return 1
   fi
   "$REPLY" --version 2>/dev/null | awk 'NR == 1 { print $2; exit }'
 }
 
 install() {
-  local target
-  if ! _neovim_is_packaged; then
+  local target termux_bin
+  if ! shdeps_platform_match android; then
     _neovim_install_pinned
     return
   fi
   target=$(_neovim_real_bin)
   mkdir -p "$(dirname "$target")" || return 1
-
-  if shdeps_platform_match android; then
-    shdeps_pkg_install_for_mgr apt:neovim || return 1
-
-    local termux_bin
-    termux_bin=$(_neovim_termux_bin) || return 1
-    ln -sf "$termux_bin" "$target"
-    return 0
-  fi
-
-  if ! brew list neovim >/dev/null 2>&1; then
-    shdeps_pkg_install_for_mgr brew:neovim || return 1
-  fi
-
-  local brew_bin
-  brew_bin=$(_neovim_brew_bin) || return 1
-  ln -sf "$brew_bin" "$target"
+  shdeps_pkg_install_for_mgr apt:neovim || return 1
+  termux_bin=$(_neovim_termux_bin) || return 1
+  ln -sf "$termux_bin" "$target"
 }
 
 uninstall() {

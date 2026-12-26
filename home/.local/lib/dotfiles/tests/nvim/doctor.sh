@@ -209,7 +209,7 @@ nvim_test_doctor_version() {
     _assert_eq "nvim doctor: $1" "$3" "$(cat "$DOT_DOCTOR_RESULT_FILE")"
   }
   local installed=$'ok\tnvim installed\tv0.1.0'
-  local other=$'warn\tnvim is not the version that other hosts use\tv0.1.0 instead of v0.2.0; close every nvim, then run dot update'
+  local other=$'warn\tnvim is not the version that other hosts use\tv0.1.0 instead of v0.2.0; close every nvim, then run dot update, which says what is missing'
   _nvim_doctor_version_case 'no pinned version is fine' linux-gnu "$installed"
   echo 'v0.1.0 neovim/neovim v0.1.0' >"$lock"
   _nvim_doctor_version_case 'the pinned version is fine' linux-gnu "$installed"
@@ -217,15 +217,55 @@ nvim_test_doctor_version() {
   _nvim_doctor_version_case 'another version is a warning' linux-gnu "$other"
   _nvim_doctor_version_case 'also on Alpine' linux-musl "$other"
   _nvim_doctor_version_case 'Termux has its own version' linux-android "$installed"
-  _nvim_doctor_version_case 'Homebrew has its own version' darwin25 "$installed"
+  _nvim_doctor_version_case 'also on a Mac' darwin25 "$other"
   printf v0.1.0 >"$keep"
   _nvim_doctor_version_case 'a version that is kept on purpose is named' linux-gnu \
     "$installed, held by keep-version; other hosts use v0.2.0"
   echo 0.1.0 >"$keep"
   _nvim_doctor_version_case 'also without its v' linux-gnu \
     "$installed, held by keep-version; other hosts use v0.2.0"
+  echo homebrew >"$keep"
+  _nvim_doctor_version_case "also Homebrew's" darwin25 \
+    "$installed, held by keep-version; other hosts use v0.2.0"
   echo v0.0.9 >"$keep"
   _nvim_doctor_version_case 'a kept version that is gone holds nothing' linux-gnu "$other"
+}
+
+# A Mac can refuse to start a program, and shows a dialog when somebody tries.
+nvim_test_doctor_approval() {
+  local hooks=$HOME/.config/shdeps/hooks.d/neovim
+  local HOME versions tools answer
+  HOME=$(_tmpdir)
+  versions=$HOME/.local/share/neovim/versions
+  tools=$HOME/tools
+  mkdir -p "$versions/v0.1.0/bin" "$versions/v0.2.0/bin" "$tools" "$HOME/.config/nvim" "$HOME/.config/shdeps/hooks.d"
+  cp -RL "$hooks" "$HOME/.config/shdeps/hooks.d/"
+  ln -s v0.1.0 "$versions/current"
+  touch "$versions/v0.1.0/bin/nvim" "$versions/v0.2.0/bin/nvim"
+  # Santa allows v0.1.0 only.
+  # shellcheck disable=SC2016 # The mock expands it.
+  printf '%s\n' '#!/bin/sh' 'case $4 in *v0.1.0/* | */current/*) echo "Allowed (Regex)" ;; *) cat "${0%/*}/answer" ;; esac' \
+    >"$tools/santactl"
+  # shellcheck disable=SC2016 # The mock expands it.
+  printf '%s\n' '#!/bin/sh' 'echo started >>"${0%/*}/started"' 'exit 1' >"$tools/nvim"
+  chmod +x "$versions"/v*/bin/nvim "$tools"/*
+  # shellcheck disable=SC2329 # Runs through _nvim_doctor_run.
+  _nvim_doctor_approval_worker() {
+    OSTYPE=darwin25
+    PATH=$tools:$PATH
+    _dr_check_nvim
+  }
+  _nvim_doctor_run _nvim_doctor_approval_worker
+  _assert_eq "nvim doctor: starts an approved version" started "$(cat "$tools/started")"
+  rm "$tools/started"
+  echo v0.2.0 >"$HOME/.config/nvim/keep-version"
+  for answer in 'Blocked (Unknown, Lockdown mode)' ''; do
+    echo "$answer" >"$tools/answer"
+    _nvim_doctor_run _nvim_doctor_approval_worker
+    _assert_contains "nvim doctor: names one that may not start: ${answer:-no answer}" \
+      $'warn\tnvim may not start' "$(cat "$DOT_DOCTOR_RESULT_FILE")"
+    _assert_eq "nvim doctor: and does not start it" "" "$(cat "$tools/started" 2>/dev/null)"
+  done
 }
 
 # --- Real-Neovim behavior ----------------------------------------------------
@@ -932,6 +972,7 @@ nvim_test_doctor() {
 
   nvim_test_doctor_wiring
   nvim_test_doctor_version
+  nvim_test_doctor_approval
   nvim_test_doctor_run_deadline
 
   if ! _has_compatible_libc; then

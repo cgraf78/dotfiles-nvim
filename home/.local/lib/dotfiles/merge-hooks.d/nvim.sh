@@ -179,23 +179,37 @@ _nvim_lazy_lock_acquire() {
   return 1
 }
 
+# Print the version that all hosts use.
+_nvim_version_pinned() {
+  local version=""
+  { read -r version _ <"$HOME/.config/shdeps/hooks.d/neovim/neovim-build.lock"; } 2>/dev/null || :
+  [[ ! "$version" =~ ^v[0-9.]+$ ]] || printf '%s\n' "$version"
+}
+
 # Choose the version that the launcher starts: the one that neovim-build.lock
 # names, once Shdeps has put it into ROOT/versions. The link `current` names it.
 # A new one waits as `next`, because an editor must not start with plugins and
 # parsers of the version before while another one keeps them from being updated.
-# Homebrew and Termux keep versions their own way and have no such folder.
 _nvim_version_publish() {
-  local root="$1" versions="$1/versions" version="" reported
-  [[ "$OSTYPE" == linux* ]] || return 0
+  local root="$1" versions="$1/versions" version current allowed=0
+  [[ -d "$root" ]] || return 0
+  # shellcheck source=../../../../.config/shdeps/hooks.d/neovim/start.sh
+  . "$HOME/.config/shdeps/hooks.d/neovim/start.sh" || return 1
   _nvim_version_adopt "$root" || return 1
 
   # Decide anew each time: the one that waits may have been withdrawn since.
   [[ ! -L "$versions/next" ]] || rm "$versions/next" || return 1
-  { read -r version _ <"$HOME/.config/shdeps/hooks.d/neovim/neovim-build.lock"; } 2>/dev/null || :
-  [[ "$version" =~ ^v[0-9.]+$ && "$(readlink "$versions/current")" != "$version" ]] || return 0
-  # Shdeps may have failed to install or to repair it.
-  reported=$("$versions/$version/bin/nvim" --version 2>/dev/null) || return 0
-  [[ "${reported%%$'\n'*}" == "NVIM $version" ]] || return 0
+  version=$(_nvim_version_pinned)
+  current=$(readlink "$versions/current") || current=""
+  [[ -n "$version" && "$current" != "$version" ]] || return 0
+  _neovim_runs "$versions/$version/bin/nvim" "$version" || allowed=$?
+  if ((allowed == 2)); then
+    dot_hook_log "  Neovim: Santa refuses $version until you approve it (SHA-256 $(
+      _neovim_sha256 "$versions/$version/bin/nvim"
+    ))${current:+; until then, $current stays in use}"
+  fi
+  # Shdeps may have failed to install or to repair it, too.
+  ((allowed == 0)) || return 0
   ln -s "$version" "$versions/next" || return 1
   [[ -d "$versions/current" ]] || _nvim_version_use "$root"
 }
@@ -206,8 +220,16 @@ _nvim_version_publish() {
 # removes the original.
 _nvim_version_adopt() {
   local root="$1" installed="$1/neovim/bin/nvim" versions="$1/versions" version new
-  [[ -f "$installed" && ! -L "$installed" && ! -L "$root/neovim" ]] || return 0
+  [[ -f "$installed" && ! -L "$root/neovim" ]] || return 0
+  if [[ -L "$installed" ]]; then
+    # Homebrew's, which keeps its own versions and stays as another way back.
+    mkdir -p "$versions/homebrew/bin" || return 1
+    ln -sf "$(readlink "$installed")" "$versions/homebrew/bin/nvim" || return 1
+    [[ -d "$versions/current" ]] || ln -sfn homebrew "$versions/current"
+    return
+  fi
 
+  _neovim_allowed "$installed" || return 0
   version=$("$installed" --version 2>/dev/null) || version=""
   version=${version%%$'\n'*}
   version=${version#NVIM }
@@ -222,7 +244,7 @@ _nvim_version_adopt() {
     new="$versions/.new"
     rm -rf "$new" && mkdir -p "$new" || return 1
     cp -al "$root/neovim/." "$new/" 2>/dev/null || cp -a "$root/neovim/." "$new/" || return 1
-    mv -T "$new" "$versions/$version" || return 1
+    _neovim_rename "$new" "$versions/$version" || return 1
   fi
   [[ -d "$versions/current" ]] || ln -sfn "$version" "$versions/current"
 }
@@ -233,9 +255,9 @@ _nvim_version_kept() {
   { read -r kept <"$HOME/.config/nvim/keep-version"; } 2>/dev/null || :
   [[ -n "$kept" ]] || return 0
   # Only the name of a version, as the launcher does, and not that of a link.
-  if [[ "$kept" == [v0-9]* && -d "$1/$kept" ]]; then
+  if [[ ("$kept" == [v0-9]* || "$kept" == homebrew) && -x "$1/$kept/bin/nvim" ]]; then
     printf '%s\n' "$kept"
-  elif [[ -d "$1/v$kept" ]]; then
+  elif [[ -x "$1/v$kept/bin/nvim" ]]; then
     printf '%s\n' "v$kept"
   else
     dot_hook_warn "  Neovim: keep-version names $kept, which is not here; using the current version"
@@ -253,15 +275,17 @@ _nvim_version_use() {
   # first, so that a killed update never leaves it out.
   for before in "$kept" "$current"; do
     [[ -n "$before" && "$before" != "$next" && -d "$versions/$before" ]] || continue
-    ln -sfn "$before" "$versions/.previous" && mv -T "$versions/.previous" "$versions/previous" || return 1
+    ln -sfn "$before" "$versions/.previous" &&
+      _neovim_rename "$versions/.previous" "$versions/previous" || return 1
     break
   done
-  [[ ! -L "$versions/next" ]] || mv -T "$versions/next" "$versions/current" || return 1
+  [[ ! -L "$versions/next" ]] || _neovim_rename "$versions/next" "$versions/current" || return 1
   _nvim_version_prune "$versions" "$kept"
 }
 
-# Remove each version but the current one, the one before it, KEPT, and those from
-# which an editor runs. FOLDER [KEPT]
+# Remove each version but the current one, the one before it, KEPT, the pinned one,
+# which may still wait for its approval, those from which an editor runs, and the link
+# to Homebrew's. FOLDER [KEPT]
 _nvim_version_prune() {
   local versions version before process name exe stay original
   # As the system names the program of a process, also when HOME is a link.
@@ -269,7 +293,11 @@ _nvim_version_prune() {
   original=${versions%/*}/neovim
   version=$(readlink "$versions/current") || return 0
   before=$(readlink "$versions/previous") || before=""
-  stay=" $version $before ${2:-} "
+  stay=" $version $before ${2:-} $(_nvim_version_pinned) homebrew "
+
+  # Without /proc, nobody says from which folder an editor of another account runs.
+  # The user has none open now.
+  [[ -d /proc/self ]] || ! pgrep -a -x nvim >/dev/null 2>&1 || return 0
 
   for process in /proc/[0-9]*; do
     { read -r name <"$process/comm"; } 2>/dev/null && [[ "$name" == nvim ]] || continue
@@ -287,7 +315,7 @@ _nvim_version_prune() {
   # A killed installation leaves the other one.
   rm -rf "$versions/.old" "$versions/.download" || return 1
   if [[ ! -L "$original" && "$stay" != *" $original "* ]]; then
-    [[ ! -e "$original" ]] || mv -T "$original" "$versions/.old" || return 1
+    [[ ! -e "$original" ]] || _neovim_rename "$original" "$versions/.old" || return 1
     # Other tools look for Neovim there.
     ln -s versions/current "$original" && rm -rf "$versions/.old" || return 1
   fi
@@ -297,7 +325,7 @@ _nvim_version_prune() {
   [[ -n "$before" && "$before" != "$version" ]] || return 0
   for version in "$versions"/*; do
     [[ -d "$version" && ! -L "$version" && "$stay" != *" ${version##*/} "* ]] || continue
-    mv -T "$version" "$versions/.old" && rm -rf "$versions/.old" || return 1
+    _neovim_rename "$version" "$versions/.old" && rm -rf "$versions/.old" || return 1
   done
 }
 
@@ -307,8 +335,11 @@ _nvim_version_prune() {
 # users' editors have plugin trees of their own. Counting them would let accounts
 # whose updates are scheduled for the same minute make each other skip.
 _nvim_idle() {
-  local pids pid state rc=0
-  pids=$(pgrep -u "$(id -u)" -x nvim 2>/dev/null) || rc=$?
+  local pids pid state rc=0 all=()
+  # On a Mac, pgrep leaves out the programs from which it was started, and so the editor
+  # in whose terminal this update runs. There, -a counts them too.
+  [[ "$OSTYPE" != darwin* ]] || all=(-a)
+  pids=$(pgrep ${all[@]+"${all[@]}"} -u "$(id -u)" -x nvim 2>/dev/null) || rc=$?
   [[ "$rc" -ne 1 ]] || return 0
   [[ "$rc" -eq 0 && -n "$pids" ]] || return 1
 
@@ -445,8 +476,7 @@ merge() {
   dot_hook_platform_match android && return 0
   local root="$HOME/.local/share/neovim"
   local config="$HOME/.config/nvim/init.lua" data lazy lock nvim_rc
-  local treesitter previous locked_at stamp started inputs
-
+  local treesitter previous locked_at stamp started inputs launched
   _nvim_version_publish "$root" ||
     dot_hook_warn "  Neovim: the installed version could not be made ready"
   command -v pgrep >/dev/null 2>&1 || return 0
@@ -458,6 +488,15 @@ merge() {
   # Now, so that this version updates its plugins and parsers below.
   _nvim_version_use "$root" ||
     dot_hook_warn "  Neovim: the installed version could not be made ready"
+  if [[ -d "$root/versions" ]]; then
+    # Below, this update starts it, too.
+    launched=$(_neovim_launched "$root/versions")
+    if ! _neovim_allowed "$root/versions/$launched/bin/nvim"; then
+      [[ "$launched" != current ]] || launched=$(readlink "$root/versions/current")
+      dot_hook_warn "  Neovim: Santa does not allow $launched to start; plugins are not updated"
+      return 0
+    fi
+  fi
   [[ -r "$config" ]] || return 0
 
   # Match Neovim's stdpath defaults while rejecting relative XDG values.

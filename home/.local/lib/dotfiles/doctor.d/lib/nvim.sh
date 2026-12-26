@@ -568,21 +568,31 @@ LUA
   fi
 }
 
-# Report version $1, and whether it is the one that all Linux hosts use. It is not
-# while a new one waits for the last editor to close.
+# Report version $1, and whether it is the one that all hosts use. It is not while a
+# new one waits for the last editor to close, or on a Mac for its approval. Termux has
+# its own.
 _dr_check_nvim_version() {
   local version=$1 pin="" kept=""
   { read -r pin _ <"$HOME/.config/shdeps/hooks.d/neovim/neovim-build.lock"; } 2>/dev/null || :
   { read -r kept <"$HOME/.config/nvim/keep-version"; } 2>/dev/null || :
-  if [[ -z $pin || $version == "$pin" || ! ${OSTYPE:-} =~ ^linux-(gnu|musl) ]]; then
+  if [[ -z $pin || $version == "$pin" || ! ${OSTYPE:-} =~ ^(linux-(gnu|musl)|darwin) ]]; then
     _dr_ok "nvim installed" "$version"
-  elif [[ ${kept#v} == "${version#v}" ]]; then
+  elif [[ ${kept#v} == "${version#v}" || $kept == homebrew ]]; then
     _dr_ok "nvim installed" "$version, held by keep-version; other hosts use $pin"
   else
     _dr_warn "nvim is not the version that other hosts use" \
-      "$version instead of $pin; close every nvim, then run dot update"
+      "$version instead of $pin; close every nvim, then run dot update, which says what is missing"
   fi
 }
+
+# Whether the Neovim behind the launcher may start: on a Mac with Santa, one that is not
+# approved opens a dialog.
+_dr_nvim_allowed() (
+  [[ ${OSTYPE:-} == darwin* ]] || return 0
+  # shellcheck source=../../../../../.config/shdeps/hooks.d/neovim/start.sh
+  . "$HOME/.config/shdeps/hooks.d/neovim/start.sh" 2>/dev/null || return 0
+  _neovim_may_launch
+)
 
 _dr_check_nvim() {
   local version_output version_dir
@@ -591,6 +601,10 @@ _dr_check_nvim() {
 
   if ! command -v nvim >/dev/null 2>&1; then
     _dr_skip "nvim not installed"
+    return 0
+  fi
+  if ! _dr_nvim_allowed; then
+    _dr_warn "nvim may not start" "Santa refuses it or gives no answer; approve it, or name another version in ~/.config/nvim/keep-version"
     return 0
   fi
   # Read the version without an early-exiting pipeline: under the worker's

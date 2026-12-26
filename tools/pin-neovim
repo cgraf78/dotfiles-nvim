@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Choose the version of Neovim that all Linux hosts use: write neovim-build.lock.
+# Choose the version of Neovim that all hosts use: write neovim-build.lock.
 # How a new version gets to the hosts is in docs/commands.md.
 
 set -euo pipefail
