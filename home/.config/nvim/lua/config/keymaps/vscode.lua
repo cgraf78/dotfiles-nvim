@@ -238,8 +238,16 @@ map({ "n", "x", "s" }, "<S-F3>", find.select_previous_search, { desc = "Find pre
 map("i", "<F3>", find.select_next_search_from_insert, { nowait = true, desc = "Find next" })
 map("i", "<S-F3>", find.select_previous_search_from_insert, { nowait = true, desc = "Find prev" })
 
+local function show_diagnostic(_, bufnr)
+  vim.diagnostic.open_float({ bufnr = bufnr, scope = "cursor", focus = false })
+end
+
+-- Neovim 0.12 replaced `float` by `on_jump`, and 0.14 drops it.
+local has_on_jump = vim.fn.has("nvim-0.12") == 1
+
 local function jump_diagnostic(count)
-  vim.diagnostic.jump({ count = count, float = true })
+  local show = has_on_jump and { on_jump = show_diagnostic } or { float = true }
+  vim.diagnostic.jump(vim.tbl_extend("error", { count = count }, show))
 end
 
 -- Problems and diagnostic navigation reuse the existing Trouble and native
