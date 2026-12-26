@@ -440,14 +440,37 @@ result=$(_nvim_vscode_keys '
 _assert_eq "selection find: Ctrl-Shift-G selects the previous match" "bar x foo" "$result"
 
 result=$(_nvim_vscode_keys '
-  local jumps = {}
-  vim.diagnostic.jump = function(opts)
-    jumps[#jumps + 1] = opts.count .. ":" .. tostring(opts.float)
+  local said = {}
+  vim.deprecate = function(name) said[#said + 1] = "outdated " .. name end
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, { "one", "two", "three" })
+  vim.diagnostic.set(vim.api.nvim_create_namespace("test"), 0, {
+    { lnum = 1, col = 0, message = "second" },
+    { lnum = 2, col = 0, message = "third" },
+  })
+  -- The line of the cursor, and the text of the window that shows the message.
+  local function press(key, line)
+    vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(key, true, false, true), "xt", false)
+    local text
+    vim.wait(2000, function()
+      text = nil
+      for _, win in ipairs(vim.api.nvim_list_wins()) do
+        if vim.api.nvim_win_get_config(win).relative ~= "" then
+          local lines = vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(win), 0, -1, false)
+          text = table.concat(lines, " "):match("second") or table.concat(lines, " "):match("third")
+        end
+      end
+      return text ~= nil and vim.fn.line(".") == line
+    end, 10)
+    said[#said + 1] = vim.fn.line(".") .. ":" .. tostring(text)
   end
-  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<F8><S-F8>", true, false, true), "xt", false)
-  print(table.concat(jumps, "|"))
+  press("<F8>", 2)
+  vim.cmd.fclose({ bang = true })
+  press("<F8>", 3)
+  vim.cmd.fclose({ bang = true })
+  press("<S-F8>", 2)
+  print(table.concat(said, "|"))
 ')
-_assert_eq "diagnostics: F8 and Shift-F8 navigate with a detail float" "1:true|-1:true" "$result"
+_assert_eq "diagnostics: F8 and Shift-F8 navigate with a detail float" "2:second|3:third|2:second" "$result"
 
 result=$(_nvim_vscode_keys '
   vim.api.nvim_create_user_command("Trouble", function(opts)

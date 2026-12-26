@@ -45,6 +45,8 @@ here defines or changes profile selection.
   `CAPABILITY_TEST_NVIM_DATA_HOME` (an XDG data root that runs write to, so
   use a scratch copy) reuses installed plugins. No gate runs selene.
 - `test/workflow-test` (`--remote` also checks GitHub and needs `gh`).
+- Before merging a change to the Neovim setup, run `dot test editor-surfaces` (from
+  dotfiles-dev) on a machine with the plugins, because CI does not.
 
 ## Test isolation
 
