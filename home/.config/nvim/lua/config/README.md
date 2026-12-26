@@ -23,8 +23,12 @@ use, so that Neovim does not go through all diagnostics after each edit, and
 parses a Markdown document once after all edits.
 
 `hidden-lines.lua` keeps typing in a large Markdown document fast. Neovim looks
-for hidden lines, such as code fences, before it shows a typed key, and this
-limits that search to the language of the document itself.
+for hidden text, such as code fences, before it shows a typed key. In Neovim 0.12
+this limits that search to the language of the document itself. In 0.13, where
+hidden text decides how lines wrap, `embedded-languages.lua` searches only the
+blocks again that have changed. Both replace internal functions of Neovim. The
+suite `nvim-hidden-lines-test` fails for a Neovim that works in another way, and
+`dot doctor` warns about it.
 
 `outside-changes.lua` keeps unsaved text when another program changes its file.
 Neovim would ask what to do, also in the middle of typing, and the next letter

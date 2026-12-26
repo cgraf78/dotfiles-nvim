@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Tests that Neovim finds the hidden lines of a Markdown document without
-# searching it for embedded languages (config/hidden-lines.lua), and that the
-# same lines are hidden as without it.
+# Tests that a key in a large Markdown document costs no more than in a small one
+# (config/hidden-lines.lua and config/embedded-languages.lua), and that the same text
+# is hidden, and has the same colors, as without them.
 #
-# The suite counts searches instead of measuring time. It needs only the
-# Markdown parser that Neovim bundles.
+# The suite counts what Neovim looks at instead of measuring time. It needs only the
+# parsers that Neovim bundles. NVIM_TEST_BIN selects another Neovim.
 . "$(dirname "$0")/nvim/clean-env.sh" || exit 1
 set -u
 # shellcheck source=nvim/helpers.sh
@@ -37,6 +37,8 @@ end
 local highlighter = vim.treesitter.highlighter
 _G.namespace = vim.api.nvim_get_namespaces()["nvim.treesitter.highlighter"]
 _G.neovim = callbacks._on_conceal_line
+-- Where Neovim 0.13 hides parts of lines, to wrap them at the width that is left.
+_G.parts = vim.api.nvim_get_namespaces()["nvim.treesitter.highlighter.conceal"]
 
 function _G.setup()
   require("config.hidden-lines").setup()
@@ -128,7 +130,7 @@ LUA
 # Run one Lua case after the prelude; REPLY is what it prints.
 _run() {
   cat "$root/prelude.lua" - >"$root/case.lua"
-  REPLY=$(CASE=$root/case.lua "$NVIM_TEST_BIN" --clean --headless \
+  REPLY=$(CASE=$root/case.lua WORK=$root/work.lua LANGS=$root/langs.lua "$NVIM_TEST_BIN" --clean --headless \
     --cmd 'autocmd VimEnter * lua vim.schedule(function() local ok, err = pcall(dofile, vim.env.CASE); if not ok then io.write(err) end; vim.cmd("qa!") end)' \
     2>&1)
   REPLY=$(_nvim_lf "$REPLY")
@@ -141,6 +143,21 @@ _case() {
 
 echo '=== hidden lines ==='
 
+# A new Neovim that finds hidden text in another way must not go unnoticed: without
+# the module, each key in a large document is slow.
+_run <<'LUA'
+local before = callbacks
+local mine = setup()
+io.write(tostring(require("config.hidden-lines").way()), " ", callbacks == before and "same" or "replaced")
+LUA
+WAY=${REPLY% *}
+if ! _nvim_version_at_least "$NVIM_TEST_BIN" 0 12 0; then
+  _assert_eq "a Neovim before 0.12 keeps its own way" "older same" "$REPLY"
+  _test_summary
+fi
+_assert_contains "the module knows how this Neovim finds hidden text" "$REPLY," \
+  "0.12 replaced, 0.13 replaced,"
+
 if ! "$NVIM_TEST_BIN" --clean --headless \
   -c 'lua vim.cmd(pcall(vim.treesitter.language.add, "markdown") and vim.treesitter.language.add("markdown") and "qa!" or "cq")' \
   >/dev/null 2>&1; then
@@ -148,21 +165,15 @@ if ! "$NVIM_TEST_BIN" --clean --headless \
   exit 0
 fi
 
-_run <<'LUA'
-io.write(tostring(neovim ~= nil and setup() ~= neovim))
-LUA
-if [[ $REPLY == false ]]; then
-  echo "NOTE: this Neovim finds hidden lines in another way, so config/hidden-lines.lua does nothing"
-  _case "Neovim's own way stays in place" "true" <<'LUA'
-local before = callbacks
+_case "the check of \`dot doctor\` agrees that a key is fast here" "true true" <<'LUA'
+local works = require("config.hidden-lines").works
+io.write(tostring(works()), " ")
 setup()
-io.write(tostring(callbacks == before))
+io.write(tostring(works()))
 LUA
-  _test_summary
-fi
-_assert_eq "the module's way is in place" "true" "$REPLY"
 
-_case "a change does not search for embedded languages before it shows" "own=true mine=0 trees=0 read=markdown" <<'LUA'
+if [[ $WAY == 0.12 ]]; then
+  _case "a change does not search for embedded languages before it shows" "own=true mine=0 trees=0 read=markdown" <<'LUA'
 local buf = open(document())
 local LanguageTree = require("vim.treesitter.languagetree")
 local searches, search = 0, LanguageTree._get_injections
@@ -193,6 +204,7 @@ local own = searches > 0 and foreign > 0
 change(setup())
 io.write("own=", tostring(own), " mine=", searches, " trees=", foreign, " read=", table.concat(vim.tbl_keys(read), ","))
 LUA
+fi
 
 _case "the same lines are hidden, in any order of asking" "same same same" <<'LUA'
 local mine = setup()
@@ -219,7 +231,10 @@ LUA
 # Compare it with what Neovim finds in the finished document from a clean state,
 # not with a second run without the module: on a slow machine, Neovim alone draws
 # with old trees after an edit, and can then keep ordinary lines hidden.
-_case "after any edit, exactly the lines are hidden that Neovim finds from a clean state" "background ok" <<'LUA'
+# Neovim 0.13 needs the embedded languages before it draws, so it does not wait.
+when="background"
+[[ $WAY == 0.12 ]] || when="never in the background"
+_case "after any edit, exactly the lines are hidden that Neovim finds from a clean state" "$when ok" <<'LUA'
 local lines = large()
 local set = vim.api.nvim_buf_set_lines
 local edits = {
@@ -285,9 +300,10 @@ end
 io.write(waited and "background " or "never in the background ", #wrong == 0 and "ok" or table.concat(wrong, ", "))
 LUA
 
-# The search was begun with new trees, so what is drawn until its end needs them
-# as well.
-_case "no text stays hidden when a document outgrows the module during a search" "text=0 fences=true" <<'LUA'
+if [[ $WAY == 0.12 ]]; then
+  # The search was begun with new trees, so what is drawn until its end needs them
+  # as well.
+  _case "no text stays hidden when a document outgrows the module during a search" "text=0 fences=true" <<'LUA'
 setup()
 local set = vim.api.nvim_buf_set_lines
 local lines = {}
@@ -312,6 +328,7 @@ for _, row in ipairs(hidden_now(buf)) do
 end
 io.write("text=", text, " fences=", tostring(fences > 0))
 LUA
+fi
 
 _case "Markdown inside of a code block goes Neovim's own way" "same same" <<'LUA'
 local function run(edit)
@@ -336,7 +353,8 @@ for i, edit in ipairs(edits) do
 end
 LUA
 
-_case "a very large document goes Neovim's own way" "small=0 large=true hurried=true" <<'LUA'
+if [[ $WAY == 0.12 ]]; then
+  _case "a very large document goes Neovim's own way" "small=0 large=true hurried=true" <<'LUA'
 local mine = setup()
 local LanguageTree = require("vim.treesitter.languagetree")
 local searches, search = 0, LanguageTree._get_injections
@@ -355,6 +373,7 @@ io.write("small=", count(("a"):rep(1000)), " large=", tostring(count(("a"):rep(1
 vim.o.redrawtime = 100
 io.write(" hurried=", tostring(count(("a"):rep(100 * 1024)) > 0))
 LUA
+fi
 
 _case "small documents and the line after the last one" "0 1 2 0" <<'LUA'
 local mine = setup()
@@ -365,7 +384,8 @@ local function count(lines)
 end
 local counts = { count({ "" }), count({ "```" }), count({ "```", "x", "```" }) }
 local buf = open({ "text" })
-counts[4] = #hidden(mine, buf, { 0, 1, 64 })
+-- Neovim 0.13 does not ask about rows that do not exist, and fails for them itself.
+counts[4] = #hidden(mine, buf, highlighter._on_conceal and { 0 } or { 0, 1, 64 })
 io.write(table.concat(vim.tbl_map(tostring, counts), " "))
 LUA
 
@@ -408,11 +428,523 @@ local before = callbacks
 local mine = setup()
 local others = true
 for name, callback in pairs(before) do
-  others = others and (name == "_on_conceal_line" or name == "on_win" or callbacks[name] == callback)
+  others = others and (
+    name:find("^_on_conceal") ~= nil or name == "on_win" or callbacks[name] == callback
+  )
 end
 local buf = open({ "```", "x", "```" })
 vim.treesitter.stop(buf)
 io.write(tostring(others), " ", tostring((pcall(mine, "conceal_line", 0, buf, 0))))
 LUA
+
+if [[ $WAY == 0.13 ]]; then
+  _case "the same parts of lines are hidden, lines wrap in the same places, and look the same" "same" <<'LUA'
+local function look(edit)
+  local lines = {}
+  for i = 1, 60 do
+    vim.list_extend(lines, {
+      ("text `code` *more* **words** [link](https://example.com/" .. i .. ") "):rep(4), "",
+      "> quoted " .. ("`code` *more* "):rep(8), "",
+      "| `a` | *b* |", "|---|---|", "", "```lua", "local x = " .. i, "```", "",
+    })
+  end
+  local buf = open(lines)
+  settle(buf)
+  local result = {}
+  local function note()
+    local marks = vim.tbl_map(function(mark)
+      return { mark[2], mark[3], mark[4].end_row, mark[4].end_col, mark[4].conceal }
+    end, vim.api.nvim_buf_get_extmarks(buf, parts, 0, -1, { details = true }))
+    assert(#marks > 50, #marks)
+    local cells = {}
+    for line = 1, vim.o.lines - 2 do
+      for col = 1, vim.o.columns do
+        cells[#cells + 1] = vim.fn.screenstring(line, col) .. vim.fn.screenattr(line, col)
+      end
+    end
+    -- Marks beyond the screen depend on what was drawn before, so take those on it.
+    local first, last = vim.fn.line("w0"), vim.fn.line("w$")
+    marks = vim.tbl_filter(function(mark) return mark[1] >= first - 1 and mark[1] < last end, marks)
+    result[#result + 1] = { first, last, marks, cells }
+  end
+  note()
+  vim.cmd("normal! \4\4")
+  settle(buf)
+  note()
+  vim.cmd("normal! O`new` *text* [l](u)")
+  settle(buf)
+  note()
+  vim.cmd("normal! G")
+  settle(buf)
+  note()
+  return result
+end
+local expected = look()
+setup()
+local actual = look()
+for i = 1, #expected do
+  for j, what in ipairs({ "first line", "last line", "marks", "cells" }) do
+    if not vim.deep_equal(expected[i][j], actual[i][j]) then
+      io.write(what, " of screen ", i, " differ. ")
+    end
+  end
+end
+io.write(vim.deep_equal(expected, actual) and "same" or "")
+LUA
+fi
+
+echo '=== work for a key ==='
+
+# How much Neovim looks at for one key, one half page down, and one jump: steps of its
+# searches, and syntax trees.
+cat >"$root/work.lua" <<'LUA'
+local steps, searches = 0, 0
+local LanguageTree = require("vim.treesitter.languagetree")
+local Query = getmetatable(vim.treesitter.query.get("markdown", "injections")).__index
+for _, name in ipairs({ "iter_matches", "iter_captures" }) do
+  local original = Query[name]
+  Query[name] = function(...)
+    if name == "iter_matches" then searches = searches + 1 end
+    local step, state, start = original(...)
+    return function(...)
+      steps = steps + 1
+      return step(...)
+    end, state, start
+  end
+end
+local each = LanguageTree.for_each_tree
+LanguageTree.for_each_tree = function(self, fn)
+  return each(self, function(...)
+    steps = steps + 1
+    return fn(...)
+  end)
+end
+-- The module puts a stand-in in the place of the tree, with a function of its own for this.
+local highlighter = vim.treesitter.highlighter
+local prepare = highlighter.prepare_highlight_states
+highlighter.prepare_highlight_states = function(self, ...)
+  local go_through = rawget(self.tree, "for_each_tree")
+  if go_through then
+    self.tree.for_each_tree = function(tree, fn)
+      go_through(tree, function(...)
+        steps = steps + 1
+        return fn(...)
+      end)
+    end
+  end
+  prepare(self, ...)
+  self.tree.for_each_tree = go_through
+end
+
+-- With `everything`, all of the document is parsed, as some plugins do.
+function _G.work(sections, everything)
+  local lines = {}
+  for i = 1, sections do
+    vim.list_extend(lines, {
+      "- item `a" .. i .. "`", "- second *b*", "", "| a | b |", "|---|---|", "| 1 | 2 |", "",
+      "```lua", "local x = " .. i, "```", "", "text [l](u) `x`", "",
+    })
+  end
+  vim.cmd("silent only")
+  local buf = vim.api.nvim_create_buf(true, false)
+  vim.api.nvim_win_set_buf(0, buf)
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  vim.treesitter.start(buf, "markdown")
+  vim.wo.conceallevel = 2
+  if everything then vim.treesitter.get_parser(buf, "markdown"):parse(true) end
+  vim.fn.cursor(math.floor(#lines / 2), 1)
+  vim.cmd("normal! zz")
+  settle(buf)
+  local row = vim.fn.search("^text") - 1
+  local function count(fn)
+    steps, searches = 0, 0
+    fn()
+    vim.cmd("redraw")
+    local result, searched = steps, searches
+    settle(buf)
+    return result, searched
+  end
+  local function key() vim.api.nvim_buf_set_text(buf, row, 2, row, 2, { "x" }) end
+  count(key)
+  local steps_for_key, searches_for_key = count(key)
+  return {
+    key = steps_for_key,
+    scroll = count(function() vim.cmd("normal! \4") end),
+    jump = count(function() vim.fn.cursor(5, 1) end),
+  }, searches_for_key, buf
+end
+LUA
+
+# Documents of 20 and 200 KB.
+_case "a key, a half page, and a jump cost the same in a document of ten times the size" "ok" <<'LUA'
+dofile(vim.env.WORK)
+setup()
+local small, large = work(200), work(2000)
+local wrong = {}
+for what, steps in vim.spairs(large) do
+  assert(small[what] > 0, what .. ": nothing counted")
+  if steps > small[what] * 1.5 then
+    wrong[#wrong + 1] = ("%s: %d steps, not %d"):format(what, steps, small[what])
+  end
+end
+io.write(#wrong == 0 and "ok" or table.concat(wrong, ", "))
+LUA
+
+_case "without the modules a key costs more in a larger document, so the count works" "true" <<'LUA'
+dofile(vim.env.WORK)
+-- Neovim 0.12 takes long for a larger one.
+io.write(tostring(work(1000).key > work(50).key * 3))
+LUA
+
+if [[ $WAY == 0.13 ]]; then
+  _case "when all of the document is parsed, a key searches only the text that changed" "true true" <<'LUA'
+dofile(vim.env.WORK)
+setup()
+local _, small = work(200, true)
+local steps, large = work(2000, true)
+-- To draw, Neovim goes through all syntax trees once, but not again for each line.
+local trees = 2000 * 7
+io.write(tostring(small > 0 and large == small), " ", tostring(steps.scroll < 3 * trees and steps.jump < 3 * trees))
+LUA
+fi
+
+# A formatter, an undo, or a substitution changes many lines before the next one is drawn.
+# Count the steps of the Lua interpreter, which do not depend on the machine.
+_case "many edits before the next key cost about what they cost without the modules" "ok" <<'LUA'
+jit.off()
+dofile(vim.env.WORK)
+local function edits(sections)
+  local _, _, buf = work(sections)
+  local count = 0
+  debug.sethook(function() count = count + 1 end, "", 100)
+  for row = 10, 1000, 20 do
+    vim.api.nvim_buf_set_text(buf, row, 0, row, 0, { "x" })
+  end
+  debug.sethook()
+  return count
+end
+local without = edits(400)
+setup()
+local with = edits(400)
+assert(without > 0, "nothing counted")
+io.write(with < without * 1.5 and "ok" or ("%d steps, not %d"):format(with * 100, without * 100))
+LUA
+
+echo '=== embedded languages ==='
+
+# After random edits, compare what the search finds with what Neovim's own search does, for
+# the document and for the texts in it. The parser for HTML is not bundled with Neovim, so
+# Lua takes its place, and code spans that of HTML in a paragraph.
+_case "after any edit, the search finds what Neovim's finds, in the same order" "ok" <<'LUA'
+vim.treesitter.query.set("markdown_inline", "injections", [[
+  ((code_span) @injection.content (#set! injection.language "lua") (#set! injection.combined))
+]])
+local file = vim.treesitter.query.get_files("markdown", "injections")[1]
+local query = table.concat(vim.fn.readfile(file), "\n")
+vim.treesitter.query.set("markdown", "injections", (query:gsub('"html"', '"lua"')))
+local LanguageTree = require("vim.treesitter.languagetree")
+local theirs = LanguageTree._get_injections
+require("config.embedded-languages").setup()
+local ours = LanguageTree._get_injections
+assert(ours ~= theirs)
+math.randomseed(1)
+local random = math.random
+local pieces = {
+  "text `c` *m*", "`a` and `b`", "more `c`", "", "# head", "## sub `x`", "```lua", "```", "````markdown", "````", "local x = 1",
+  "- item *a*", "  - nested `n`", "  more", "> quote", "> ```", "| a | b |", "|---|---|", "| `1` | 2 |",
+  "<div>", "</div>", "---", "===", "    code", "<!--", "-->", "~~~", "+++", "a: 1", "",
+}
+local function some(count)
+  local lines = {}
+  for i = 1, count do lines[i] = pieces[random(#pieces)] end
+  return lines
+end
+local compared, inner = 0, 0
+local function check(tree, where)
+  local expected, actual = theirs(tree, true, {}), ours(tree, true, {})
+  assert(
+    vim.deep_equal(expected, actual),
+    ("%s, %s: %s\n%s"):format(where, tree:lang(), vim.inspect(actual), vim.inspect(expected))
+  )
+  compared = compared + 1
+  if tree:parent() and next(expected) then inner = inner + 1 end
+  for _, child in pairs(tree:children()) do check(child, where) end
+end
+for round = 1, 12 do
+  local buf = open(some(random(80, 300)))
+  local tree = vim.treesitter.get_parser(buf, "markdown")
+  for step = 1, 25 do
+    local near = random(0, vim.api.nvim_buf_line_count(buf) - 1)
+    for _ = 1, random(3) do
+      local count = vim.api.nvim_buf_line_count(buf)
+      -- Edits that are far apart make it search everything, so keep most of them together.
+      local first = math.min(count - 1, near + random(0, 9))
+      local last = math.min(count, first + random(0, 6))
+      local kind = random(5)
+      if kind == 1 then
+        vim.api.nvim_buf_set_lines(buf, first, first, false, some(random(4)))
+      elseif kind == 2 then
+        vim.api.nvim_buf_set_lines(buf, first, last, false, {})
+      elseif kind == 3 then
+        vim.api.nvim_buf_set_lines(buf, first, last, false, some(random(3)))
+      elseif kind == 4 then
+        local col = random(0, #vim.fn.getline(first + 1))
+        local text = ({ "x", "`", "#", " ", "|", "<" })[random(6)]
+        local new = random(3) == 1 and { "x", text } or { text }
+        vim.api.nvim_buf_set_text(buf, first, col, first, col, new)
+      else
+        vim.cmd("silent undo")
+      end
+    end
+    -- Neovim leaves texts off the screen for later, so parse only some of them at times.
+    if random(3) == 1 then vim.fn.cursor(random(vim.fn.line("$")), 1) end
+    if random(3) > 1 then
+      vim.cmd("redraw")
+    else
+      tree:parse(true)
+      check(tree, round .. "." .. step)
+    end
+  end
+end
+assert(compared > 100 and inner > 20, compared .. " compared, inner " .. inner)
+io.write("ok")
+LUA
+
+# The same comparison for single cases. `langs` prints the languages in the document.
+cat >"$root/langs.lua" <<'LUA'
+local LanguageTree = require("vim.treesitter.languagetree")
+local theirs = LanguageTree._get_injections
+require("config.embedded-languages").setup()
+local ours = LanguageTree._get_injections
+function _G.langs(tree)
+  local expected, actual = theirs(tree, true, {}), ours(tree, true, {})
+  local names = table.concat(vim.fn.sort(vim.tbl_keys(actual)), ",")
+  return names .. (vim.deep_equal(expected, actual) and " same" or " different")
+end
+LUA
+
+_case "a new language of a code block moves its text, also when lines are added above" "lua same|vim same" <<'LUA'
+dofile(vim.env.LANGS)
+local lines = {}
+for _ = 1, 60 do lines[#lines + 1] = "" end
+vim.list_extend(lines, { "```lua", "", "x = 1", "```" })
+local buf = open(lines)
+local tree = vim.treesitter.get_parser(buf, "markdown")
+local before = langs(tree)
+vim.api.nvim_buf_set_text(buf, 60, 3, 60, 6, { "vim" })
+vim.api.nvim_buf_set_lines(buf, 0, 0, false, { "", "", "" })
+tree:parse()
+io.write(before, "|", langs(tree))
+LUA
+
+# A search in the background pauses, and an edit can come then. A preview of `:s` even takes
+# its edits back, so that Neovim does not notice them.
+_case "a search that paused for an edit does not count for the next one" "paused 40 wrong 0" <<'LUA'
+dofile(vim.env.LANGS)
+local LanguageTree = require("vim.treesitter.languagetree")
+local lines = {}
+for i = 1, 40 do vim.list_extend(lines, { "```lua", "x = " .. i, "```", "" }) end
+local buf = open(lines)
+-- Otherwise Neovim searches itself when lines are added, to know how high they are.
+vim.wo.conceallevel = 0
+local tree = vim.treesitter.get_parser(buf, "markdown")
+langs(tree)
+local set = vim.api.nvim_buf_set_lines
+local pause = false
+LanguageTree._subtract_time = function()
+  if pause then
+    pause = false
+    coroutine.yield()
+  end
+end
+local paused, wrong = 0, 0
+for i = 1, 40 do
+  local row = (i - 1) * 4
+  vim.api.nvim_buf_set_text(buf, row + 1, 0, row + 1, 0, { "y" })
+  tree:parse()
+  -- Parse without the search, so that the search has something to do.
+  vim.api.nvim_buf_set_text(buf, row + 1, 0, row + 1, 0, { "y" })
+  local function add() set(buf, row, row, false, { "more", "" }) end
+  local added_before = i % 4 < 2
+  if added_before then add() end
+  local search_all = LanguageTree._get_injections
+  LanguageTree._get_injections = function() return {} end
+  tree:parse()
+  LanguageTree._get_injections = search_all
+  pause = true
+  local search = coroutine.create(function() tree:_get_injections(true, {}) end)
+  assert(coroutine.resume(search))
+  if coroutine.status(search) == "suspended" then paused = paused + 1 end
+  if not added_before then add() end
+  if i % 2 == 0 then tree:parse() end
+  set(buf, row, row + 2, false, {})
+  assert(coroutine.resume(search))
+  vim.api.nvim_buf_set_text(buf, row + 1, 0, row + 1, 2, {})
+  tree:parse()
+  if not langs(tree):find(" same") then wrong = wrong + 1 end
+end
+io.write("paused ", paused, " wrong ", wrong)
+LUA
+
+_case "a paused search in the texts does not bring back old syntax trees" "suspended kept same" <<'LUA'
+vim.treesitter.query.set("markdown_inline", "injections", [[
+  ((code_span) @injection.content (#set! injection.language "lua") (#set! injection.combined))
+]])
+dofile(vim.env.LANGS)
+local LanguageTree = require("vim.treesitter.languagetree")
+local buf = open({ "one `a`", "", "two `b`", "", "three `c`" })
+vim.wo.conceallevel = 0
+local tree = vim.treesitter.get_parser(buf, "markdown")
+local texts = tree:children().markdown_inline
+langs(tree)
+-- Parse without searching in the texts, so that this is left to do.
+local search_all = LanguageTree._get_injections
+LanguageTree._get_injections = function(self, ...)
+  return self:parent() and {} or search_all(self, ...)
+end
+for row = 0, 4, 2 do vim.api.nvim_buf_set_text(buf, row, 0, row, 0, { "x " }) end
+tree:parse(true)
+LanguageTree._get_injections = search_all
+-- As in the background: it pauses when its time is up, and gets more later.
+local state = { timeout = 0 }
+local search = coroutine.create(function() texts:_get_injections(true, state) end)
+assert(coroutine.resume(search))
+state.timeout = nil
+io.write(coroutine.status(search), " ")
+vim.api.nvim_buf_set_lines(buf, 0, 0, false, { "`new`", "" })
+-- Only the first text, so that the search has work left when it goes on.
+tree:parse({ 0, 1 })
+local trees = texts._trees
+assert(coroutine.resume(search))
+io.write(texts._trees == trees and "kept" or "old", langs(texts):match(" %a+"))
+LUA
+
+_case "after a preview that took its edits back, or after many edits, everything is searched again" "few all few all few" <<'LUA'
+dofile(vim.env.LANGS)
+local lines = {}
+for i = 1, 50 do vim.list_extend(lines, { "text " .. i, "" }) end
+local buf = open(lines)
+local tree = vim.treesitter.get_parser(buf, "markdown")
+langs(tree)
+local searched = 0
+local get = tree._get_injection
+tree._get_injection = function(...)
+  searched = searched + 1
+  return get(...)
+end
+local function key()
+  vim.api.nvim_buf_set_text(buf, 50, 0, 50, 0, { "x" })
+  searched = 0
+  tree:_get_injections(true, {})
+  return searched >= 50 and "all" or searched > 0 and "few" or "none"
+end
+local result = { key() }
+-- Nobody but Neovim itself can set the number back.
+local tick = vim.api.nvim_buf_get_changedtick
+vim.api.nvim_buf_get_changedtick = function(...) return tick(...) - 2 end
+result[2] = key()
+vim.api.nvim_buf_get_changedtick = tick
+result[3] = key()
+for _ = 1, 60 do vim.api.nvim_buf_set_text(buf, 50, 0, 50, 0, { "x" }) end
+result[4] = key()
+result[5] = key()
+io.write(table.concat(result, " "))
+LUA
+
+_case "a language that is registered later is found, as Neovim does" " same|lua same" <<'LUA'
+dofile(vim.env.LANGS)
+local buf = open({ "```mine", "x = 1", "```", "", "    end", "", "end" })
+local tree = vim.treesitter.get_parser(buf, "markdown")
+local function names() return (langs(tree):gsub("markdown_inline,?", ""):gsub(",", "")) end
+local before = names()
+vim.treesitter.language.register("lua", "mine")
+vim.api.nvim_buf_set_text(buf, 6, 0, 6, 0, { "x" })
+tree:parse()
+io.write(before, "|", names())
+LUA
+
+_case "what is in a text off the screen counts once Neovim has parsed it" "lua same" <<'LUA'
+vim.treesitter.query.set("markdown_inline", "injections", [[
+  ((code_span) @injection.content (#set! injection.language "lua") (#set! injection.combined))
+]])
+dofile(vim.env.LANGS)
+local lines = {}
+for i = 1, 200 do vim.list_extend(lines, { "text " .. i, "" }) end
+local buf = open(lines)
+local tree = vim.treesitter.get_parser(buf, "markdown")
+vim.api.nvim_buf_set_text(buf, 300, 0, 300, 0, { "`x` " })
+vim.api.nvim_buf_set_text(buf, 0, 0, 0, 0, { "new " })
+tree:parse({ 0, 10 })
+tree:parse(true)
+io.write(langs(tree:children().markdown_inline))
+LUA
+
+# After an edit, Neovim knows only those texts of a document that it had parsed. If they
+# are all still right, it took the others for parsed too, and drew them without colors and
+# with their hidden parts shown.
+if [[ $WAY == 0.13 ]]; then
+  _case "text that comes on the screen after an edit elsewhere is complete" "same" <<'LUA'
+setup()
+local function screen(edit)
+  local lines = {}
+  for i = 1, 100 do lines[i] = "# `code` *text*" end
+  vim.list_extend(lines, { "    " .. (edit and "" or "x"), "" })
+  local buf = vim.api.nvim_create_buf(true, false)
+  vim.api.nvim_win_set_buf(0, buf)
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  vim.treesitter.start(buf, "markdown")
+  vim.wo.conceallevel = 2
+  vim.cmd("normal! gg")
+  settle(buf)
+  if edit then
+    -- The first and the last screen are parsed then, and some lines between them are not.
+    vim.cmd("normal! G")
+    settle(buf)
+    vim.api.nvim_buf_set_text(buf, 100, 4, 100, 4, { "x" })
+    settle(buf)
+  end
+  vim.fn.cursor(50, 1)
+  vim.cmd("normal! zz")
+  settle(buf)
+  local cells = {}
+  for line = 1, vim.o.lines - 2 do
+    for col = 1, 20 do
+      cells[#cells + 1] = vim.fn.screenstring(line, col) .. vim.fn.screenattr(line, col)
+    end
+  end
+  return table.concat(cells, " ")
+end
+io.write(screen(true) == screen(false) and "same" or "different")
+LUA
+
+  # Neovim asks about the line of the cursor first, before it has parsed the screen.
+  _case "a document can be drawn that nobody has parsed before" "markdown_inline 1" <<'LUA'
+setup()
+local buf = vim.api.nvim_create_buf(true, false)
+vim.api.nvim_win_set_buf(0, buf)
+vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "text `code`", "```lua", "x = 1", "```" })
+vim.treesitter.start(buf, "markdown")
+vim.wo.conceallevel = 2
+vim.cmd("redraw")
+local children = highlighter.active[buf].tree:children()
+io.write(children.markdown_inline and "markdown_inline " or "none ", hidden_now(buf)[1] or "none")
+LUA
+
+  # Then the highlighter learns about it while the stand-in is in the place of its tree.
+  _case "a language that a key brings into the document has its colors at once" "lua true" <<'LUA'
+setup()
+local buf = open({ "text", "", "```", "local x = 1", "```", "" })
+settle(buf)
+vim.api.nvim_buf_set_text(buf, 2, 3, 2, 3, { "lua" })
+vim.cmd("redraw")
+local self = highlighter.active[buf]
+io.write(self.tree:children().lua and "lua " or "none ")
+settle(buf)
+local colors = {}
+local row = vim.fn.screenpos(0, 4, 1).row
+for col = 1, 11 do colors[vim.fn.screenattr(row, col)] = true end
+io.write(tostring(vim.tbl_count(colors) > 1))
+LUA
+fi
 
 _test_summary

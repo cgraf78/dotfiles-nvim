@@ -357,7 +357,7 @@ nvim_test_doctor_syntax() {
 }
 
 nvim_test_doctor_startup() {
-  local tmp case_dir record checkout_config
+  local tmp case_dir record checkout_config name field
 
   tmp=$NVIM_DOCTOR_TMP
   checkout_config=$(_nvim_repo_root)/home/.config/nvim
@@ -503,6 +503,56 @@ end })'
   _assert_contains "nvim doctor queries: gives Neovim's reason" "unknown_node" "$record"
   _assert_eq "nvim doctor queries: a broken query is not a startup error" $'ok\t' \
     "$(_nvim_doctor_record "nvim config loads")"
+
+  # A Neovim that finds hidden text in a way config/hidden-lines.lua does not know.
+  case_dir=$tmp/startup-markdown
+  mkdir -p "$case_dir/config/nvim/lua/config"
+  for name in hidden-lines embedded-languages; do
+    ln -s "$checkout_config/lua/config/$name.lua" "$case_dir/config/nvim/lua/config/$name.lua"
+  done
+  # As with the real configuration, nobody has called setup() when the probe asks.
+  _nvim_doctor_init "$case_dir/config/nvim" ready
+  _nvim_doctor_case "$case_dir"
+  _assert_eq "nvim doctor markdown: silent when large files are fast" "" \
+    "$(_nvim_doctor_record "typing in large Markdown files")"
+  _nvim_doctor_init "$case_dir/config/nvim" ready \
+    'local h = vim.treesitter.highlighter; h._on_conceal, h._on_conceal_line = nil, nil'
+  _nvim_doctor_case "$case_dir"
+  if _nvim_version_at_least "$nvim_bin" 0 12 0; then
+    _assert_contains "nvim doctor markdown: warns about a Neovim it does not know" \
+      $'warn\tconfig/hidden-lines.lua does not know Neovim 0.' \
+      "$(_nvim_doctor_record "typing in large Markdown files")"
+  fi
+  if _nvim_version_at_least "$nvim_bin" 0 13 0; then
+    # A field with another name is as bad as a function with another name.
+    for field in _trees _valid_regions _is_entirely_valid _num_valid_regions _conceal_checked; do
+      _nvim_doctor_init "$case_dir/config/nvim" ready '
+        local new = vim.treesitter.highlighter.new
+        vim.treesitter.highlighter.new = function(...)
+          local highlighter = new(...)
+          local tree = highlighter.tree
+          local parse = tree.parse
+          tree.parse = function(...)
+            parse(...)
+            highlighter.'"$field"', tree.'"$field"' = nil, nil
+          end
+          return highlighter
+        end'
+      _nvim_doctor_case "$case_dir"
+      _assert_contains "nvim doctor markdown: warns about a Neovim without $field" $'warn\t' \
+        "$(_nvim_doctor_record "typing in large Markdown files")"
+    done
+  fi
+  _nvim_doctor_init "$case_dir/config/nvim" ready 'error("startup broke")'
+  _nvim_doctor_case "$case_dir"
+  _assert_eq "nvim doctor markdown: silent next to a startup error" "" \
+    "$(_nvim_doctor_record "typing in large Markdown files")"
+  # A fault of the check itself must not hide what else was found.
+  _nvim_doctor_init "$case_dir/config/nvim" ready \
+    'require("config.hidden-lines").works = function() error("broken") end error("startup broke")'
+  _nvim_doctor_case "$case_dir"
+  _assert_contains "nvim doctor markdown: a fault of the check keeps the startup error" "startup broke" \
+    "$(_nvim_doctor_record "nvim config reports")"
 
   # A busy Neovim ignores SIGTERM; the real deadline must escalate to SIGKILL.
   if [[ -e $NVIM_DOCTOR_BIN/timeout ]]; then
