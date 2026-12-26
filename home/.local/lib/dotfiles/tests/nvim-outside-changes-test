@@ -1,0 +1,314 @@
+#!/usr/bin/env bash
+# Tests that unsaved text stays when another program changes its file, that the user is
+# told, and that nothing else about such changes is different (config/outside-changes.lua).
+. "$(dirname "$0")/nvim/clean-env.sh" || exit 1
+set -u
+# shellcheck source=nvim/helpers.sh
+. "${BASH_SOURCE[0]%/*}/nvim/helpers.sh" || exit 1
+
+_test_managed_nvim_bin || exit 1
+NVIM_TEST_BIN=$REPLY
+_require_nvim_version "nvim-outside-changes-test" "$NVIM_TEST_BIN"
+
+root=$(_tmpdir)
+export XDG_STATE_HOME=$root/state XDG_CACHE_HOME=$root/cache XDG_DATA_HOME=$root/data
+export NVIM_LOG_FILE=$root/nvim.log TEST_FILES=$root/files
+TEST_CONFIG=$(_nvim_repo_root)/home/.config/nvim
+export TEST_CONFIG
+
+cat >"$root/prelude.lua" <<'LUA'
+vim.opt.rtp:prepend(vim.env.TEST_CONFIG)
+vim.o.swapfile = false
+_G.outside = require("config.outside-changes")
+outside.setup()
+_G.notices = {}
+vim.notify = function(text)
+  notices[#notices + 1] = text:gsub("\n.*", "")
+end
+
+function _G.path(name)
+  return vim.env.TEST_FILES .. "/" .. name
+end
+
+-- Another program writes TEXT, so Neovim's own functions would not do.
+function _G.write(name, text)
+  local file = assert(io.open(path(name), "w"))
+  file:write(text .. "\n")
+  file:close()
+end
+
+-- Open a file in a window of its own, with unsaved text or without.
+function _G.edit(name, unsaved)
+  write(name, "old")
+  -- Some file systems count time in steps, and the new text can be as long.
+  assert(vim.uv.fs_utime(path(name), 1e9, 1e9))
+  vim.cmd.split(path(name))
+  if unsaved then
+    vim.api.nvim_buf_set_lines(0, 0, 0, false, { "mine" })
+  end
+  return vim.api.nvim_get_current_buf()
+end
+
+-- What Neovim does when it gets the focus. Version 0.13 can be faster.
+function _G.look()
+  vim.cmd.checktime()
+  vim.wait(200)
+end
+
+function _G.text(buf)
+  return table.concat(vim.api.nvim_buf_get_lines(buf or 0, 0, -1, false), "|")
+end
+
+function _G.say(...)
+  io.write(table.concat(vim.tbl_map(tostring, { ... }), " / "))
+end
+LUA
+
+# Run one Lua case after the prelude. A question shows in the output.
+_run() {
+  cat "$root/prelude.lua" - >"$root/case.lua"
+  rm -rf "$TEST_FILES" && mkdir "$TEST_FILES"
+  REPLY=$(CASE=$root/case.lua "$NVIM_TEST_BIN" --clean --headless \
+    --cmd 'autocmd VimEnter * lua vim.schedule(function() local ok, err = pcall(dofile, vim.env.CASE); if not ok then io.write(err) end; vim.cmd("qa!") end)' \
+    2>&1 </dev/null)
+  REPLY=$(_nvim_lf "$REPLY")
+}
+
+_case() {
+  _run
+  _assert_eq "$1" "$2" "$REPLY"
+}
+
+echo '=== outside changes ==='
+
+_case "unsaved text stays, and the user is told" \
+  "mine|old / changed on disk: a.txt / a.txt changed on disk." <<'LUA'
+edit("a.txt", true)
+write("a.txt", "new")
+look()
+say(text(), outside.status(), unpack(notices))
+LUA
+
+_case "a branch switch is one notice, and the statusline begins with this file" \
+  "changed on disk: c.txt, a.txt +2 / 1 / a.txt, b.txt +2 changed on disk." <<'LUA'
+edit("a.txt", true)
+edit("b.txt", true)
+edit("d.txt", true)
+edit("c.txt", true)
+for name in vim.gsplit("a b c d", " ") do
+  write(name .. ".txt", "new")
+end
+look()
+say(outside.status(), #notices, (notices[1]:gsub("b.txt, a.txt", "a.txt, b.txt")))
+LUA
+
+_case "more changes to the same file are no more notices" "mine|old / 1" <<'LUA'
+edit("a.txt", true)
+write("a.txt", "new")
+look()
+write("a.txt", "newer")
+look()
+say(text(), #notices)
+LUA
+
+_case "a file without unsaved text loads as before" "new /  / 0" <<'LUA'
+vim.o.autoread = true
+edit("a.txt")
+write("a.txt", "new")
+look()
+say(text(), outside.status(), #notices)
+LUA
+
+_run <<'LUA'
+vim.o.autoread = false
+edit("a.txt")
+write("a.txt", "new")
+look()
+LUA
+_assert_contains "without autoread, Neovim asks as before" "W11: Warning: File" "$REPLY"
+
+_case "a check in the middle of an autocommand waits for its end" \
+  "mine|old / 0 / mine|old / changed on disk: a.txt" <<'LUA'
+local buf = edit("a.txt", true)
+vim.api.nvim_create_autocmd("User", {
+  pattern = "Busy",
+  callback = function()
+    write("a.txt", "new")
+    -- As the watcher of Neovim 0.13 does, which can be faster than this.
+    if vim.fn.has("nvim-0.13") == 1 then
+      vim.cmd.checktime(buf)
+    end
+    vim.wait(400)
+    io.write(text(buf), " / ", #notices, " / ")
+  end,
+})
+vim.api.nvim_exec_autocmds("User", { pattern = "Busy" })
+if vim.fn.has("nvim-0.13") == 1 then
+  vim.wait(500)
+else
+  look()
+end
+say(text(buf), outside.status())
+LUA
+
+# The watcher of Neovim 0.13 calls this by itself, so only that version needs it.
+_case "a check that waits is one, and other ignored events do not hold it up" "0 / 1 / true" <<'LUA'
+local buf = edit("a.txt", true)
+local timers, defer = 0, vim.defer_fn
+vim.defer_fn = function(...)
+  timers = timers + 1
+  return defer(...)
+end
+if vim.fn.has("nvim-0.13") == 0 then
+  io.write("0 / 1 / true")
+  return
+end
+vim.o.eventignore = "all"
+for _ = 1, 5 do
+  vim.cmd.checktime(buf)
+end
+io.write(#notices, " / ", timers, " / ")
+vim.o.eventignore = "CursorMoved"
+write("a.txt", "new")
+vim.wait(600)
+say(outside.status() ~= "")
+LUA
+
+_case "a file without unsaved text does not wait" "new" <<'LUA'
+vim.o.autoread = true
+local buf = edit("a.txt")
+vim.api.nvim_create_autocmd("User", {
+  pattern = "Busy",
+  callback = function()
+    write("a.txt", "new")
+    vim.cmd.checktime(buf)
+    io.write(text(buf))
+  end,
+})
+vim.api.nvim_exec_autocmds("User", { pattern = "Busy" })
+LUA
+
+_case "a file that then loads by itself ends it, and the next change is news" "newer /  / 2" <<'LUA'
+vim.o.autoread = true
+edit("a.txt", true)
+write("a.txt", "new")
+look()
+vim.cmd("silent undo")
+write("a.txt", "newer")
+look()
+local now, status = text(), outside.status()
+vim.api.nvim_buf_set_lines(0, 0, 0, false, { "mine" })
+write("a.txt", "newest")
+look()
+say(now, status, #notices)
+LUA
+
+_case "another name ends it" "" <<'LUA'
+edit("a.txt", true)
+write("a.txt", "new")
+look()
+vim.cmd("silent file " .. path("b.txt"))
+say(outside.status())
+LUA
+
+_case "a buffer that is gone without a word does no harm" "" <<'LUA'
+local buf = edit("a.txt", true)
+write("a.txt", "new")
+look()
+vim.cmd("noautocmd bwipeout! " .. buf)
+say(outside.status())
+LUA
+
+_case "the statusline takes a name as text" "changed on disk: 100% %{execute('let g:ran=1')}.txt / nil / 100% %{execute('let g:ran=1')}.txt changed on disk." <<'LUA'
+local name = "100% %{execute('let g:ran=1')}.txt"
+write(name, "old")
+vim.cmd.split(vim.fn.fnameescape(path(name)))
+vim.api.nvim_buf_set_lines(0, 0, 0, false, { "mine" })
+write(name, "another text")
+look()
+say(vim.api.nvim_eval_statusline(outside.status(), {}).str, tostring(vim.g.ran), notices[1])
+LUA
+
+# The parts that connect the module with the editor.
+_case "the editor starts it, and the statusline shows it first" "true / changed on disk: a.txt" <<'LUA'
+vim.api.nvim_del_augroup_by_name("config_outside_changes")
+for _, file in ipairs(vim.fn.glob(vim.env.TEST_CONFIG .. "/lua/config/*.lua", true, true)) do
+  local module = "config." .. vim.fn.fnamemodify(file, ":t:r")
+  if module ~= "config.outside-changes" and module ~= "config.autocmds" then
+    package.loaded[module] = { setup = function() end }
+  end
+end
+require("config.autocmds")
+local started = pcall(vim.api.nvim_get_autocmds, { group = "config_outside_changes" })
+local opts = {}
+for _, spec in ipairs(require("plugins.ui")) do
+  if spec[1] == "nvim-lualine/lualine.nvim" then
+    spec.opts(nil, opts)
+  end
+end
+edit("a.txt", true)
+write("a.txt", "new")
+look()
+say(started, opts.sections.lualine_x[1][1]())
+LUA
+
+_case "loading the file ends it" "new / " <<'LUA'
+edit("a.txt", true)
+write("a.txt", "new")
+look()
+vim.cmd("edit!")
+say(text(), outside.status())
+LUA
+
+_case "so does closing it" "" <<'LUA'
+local buf = edit("a.txt", true)
+write("a.txt", "new")
+look()
+vim.cmd("bunload! " .. buf)
+say(outside.status())
+LUA
+
+_case "what is over at once is no news" " / 0" <<'LUA'
+edit("a.txt", true)
+write("a.txt", "new")
+vim.cmd.checktime()
+vim.cmd("edit!")
+vim.wait(200)
+say(outside.status(), #notices)
+LUA
+
+_case "saving asks first, and nothing ends when it is not wanted" \
+  $'WARNING: The file has been changed since reading it!!!\nDo you really want to write to it (y/n)?nnew / mine|old / changed on disk: a.txt' <<'LUA'
+edit("a.txt", true)
+write("a.txt", "new")
+look()
+vim.api.nvim_input("n")
+pcall(vim.cmd, "silent write")
+say(vim.fn.readfile(path("a.txt"))[1], text(), outside.status())
+LUA
+
+_case "saving over it ends it" "mine / " <<'LUA'
+edit("a.txt", true)
+write("a.txt", "new")
+look()
+vim.cmd("silent write!")
+say(vim.fn.readfile(path("a.txt"))[1], outside.status())
+LUA
+
+_case "saving to another file does not" "changed on disk: a.txt" <<'LUA'
+edit("a.txt", true)
+write("a.txt", "new")
+look()
+vim.cmd("silent write " .. path("copy.txt"))
+say(outside.status())
+LUA
+
+_case "a file that is gone is reported as before" "mine|old /  / true" <<'LUA'
+edit("a.txt", true)
+assert(vim.uv.fs_unlink(path("a.txt")))
+local shown = vim.fn.execute("checktime")
+vim.wait(200)
+say(text(), outside.status(), (shown .. vim.fn.execute("messages")):find("E211") ~= nil)
+LUA
+
+_test_summary

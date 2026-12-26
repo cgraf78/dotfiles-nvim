@@ -69,6 +69,35 @@ _nvim_vscode_keys() {
 # ---------------------------------------------------------------------------
 
 echo ""
+echo "=== keymaps: macros ==="
+
+# The mappings of keymaps.lua, without the providers that it sets up as well.
+_nvim_macro_keys() {
+  _nvim_lua "
+    _G.LazyVim = { try = function() end }
+    package.loaded['config.termnav'] = { refresh_mappings = function() end }
+    require('config.keymaps')
+    local function press(keys)
+      vim.api.nvim_feedkeys(vim.keycode(keys), 'tx', false)
+      return table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '|')
+    end
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'abc', 'abc', 'abc', 'abc' })
+    $1
+  "
+}
+# Neovim 0.13 has cursors on this key by default.
+_assert_eq "macros: Q repeats the last one" "bc|bc|bc|abc" \
+  "$(_nvim_macro_keys 'press("qax+q") press("Q") print(press("Q"))')"
+_assert_eq "macros: Q takes a count" "bc|bc|bc|abc" \
+  "$(_nvim_macro_keys 'press("qax+q") print(press("2Q"))')"
+_assert_eq "macros: Q repeats the last one in each selected line" "bc|abc|bc|bc" \
+  "$(_nvim_macro_keys 'press("qa0xq") press("jj") print(press("VjQ"))')"
+_assert_eq "macros: Q works on a selection within a line" "bc|c|abc|abc" \
+  "$(_nvim_macro_keys 'press("qaxq") press("j0") print(press("vlQ"))')"
+_assert_eq "macros: Q does nothing without one, and its count is gone" "bc|abc|abc|abc" \
+  "$(_nvim_macro_keys 'print(press("5Qx"))')"
+
+echo ""
 echo "=== keymaps: vscode selection ==="
 
 result=$(_nvim_vscode_keys '
