@@ -5,9 +5,10 @@ set -u
 . "${BASH_SOURCE[0]%/*}/nvim/static.sh"
 
 _seed_runtime_fixture() (
-  local mode=$1 host_data lazy_source site_source plugin
+  local mode=$1 host_home host_data lazy_source site_source plugin
   local link_name=query plugin_name=query.scm
-  host_data=$(_tmpdir) || exit 1
+  host_home=$(_tmpdir) || exit 1
+  host_data=$host_home/.local/share
   lazy_source="$host_data/nvim/lazy"
   site_source="$host_data/nvim/site"
   case $mode in
@@ -35,7 +36,8 @@ _seed_runtime_fixture() (
   mkdir -p "${plugin%/*}" "$site_source" || exit 1
   : >"$plugin" || exit 1
   ln -s "$plugin" "$site_source/$link_name" || exit 1
-  export XDG_DATA_HOME=$host_data
+  # `dot test` gives every suite an empty data folder, which must not count.
+  export DOT_TEST_HOST_HOME=$host_home XDG_DATA_HOME=/suite/data
   unset NVIM_TEST_DATA_HOME NVIM_TEST_STATE_HOME NVIM_TEST_CACHE_HOME
 
   _test_use_host_runtime_dirs || exit 1

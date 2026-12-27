@@ -206,10 +206,10 @@ _assert_eq_realpath_lines() {
 # to load only what the copy holds.
 # shellcheck disable=SC2034 # NVIM_TEST_PLUGIN_INSTALL_DISABLED is read by callers.
 _test_use_host_runtime_dirs() {
-  local dependency_home="${DOT_TEST_HOST_HOME:-$HOME}" host_data entry source link target link_inventory
+  # Not XDG_DATA_HOME: `dot test` points it at an empty folder.
+  local host_data="${DOT_TEST_HOST_HOME:-$HOME}/.local/share/nvim" entry source link target link_inventory
   local lazy_source='' site_source='' private_entry private_target target_dir visible_target
 
-  host_data="${XDG_DATA_HOME:-$dependency_home/.local/share}/nvim"
   XDG_CONFIG_HOME="$HOME/.config"
   export XDG_CONFIG_HOME
 
