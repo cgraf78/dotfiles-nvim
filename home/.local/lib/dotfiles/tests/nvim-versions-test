@@ -38,6 +38,11 @@ mv() {
 # A Mac that runs this test may have a Santa of its own, which knows no fake editor. As a
 # function, it is no program that the hook could ask.
 santactl() { return 1; }
+# Nor does it matter which editors its user has open. Without /proc, the hook asks
+# `pgrep`, and would remove nothing here while one runs. Where there is a /proc, the
+# hook looks only for programs below the folder of the test.
+# shellcheck disable=SC2329 # The hook calls it.
+pgrep() { return 1; }
 source_home=$DOT_TEST_SOURCE_HOME
 launcher=$DOT_TEST_SOURCE_HOME/.local/bin/nvim
 
