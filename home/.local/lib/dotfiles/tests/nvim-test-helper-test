@@ -106,6 +106,62 @@ _assert_eq "nor does it inherit one from a Git hook" $'neighbor\ntwo words' "$re
 _assert_eq "the caller's repository keeps its settings" "$config" "$(<"$repo/.git/config")"
 _assert_eq "the caller's repository keeps its branches" "$refs" "$(git -C "$repo" for-each-ref)"
 
+echo '=== own HOME ==='
+
+# A suite must not reach the HOME of its caller, however it is started and
+# whichever of its own files is missing. A folder stands for that live account
+# here. The suite loads a file from beside itself after the helpers have changed
+# the directory, as the shared setup of many suites does, and it goes on after a
+# step that fails.
+own_caller=$(_tmpdir)
+own_tmp=$(_tmpdir)
+own_tests=$own_caller/tree/tests
+mkdir -p "$own_tests"
+cp "$suites/nvim/"{helpers,clean-env}.sh "$own_tests/"
+echo 'beside=loaded' >"$own_tests/beside.sh"
+cat >"$own_tests/own-test" <<'SUITE'
+#!/usr/bin/env bash
+. "$(dirname "$0")/clean-env.sh" || exit 1
+came_from=${OLDPWD:-nowhere}
+[[ ${1:-} != chosen ]] || export HOME="$2"
+. "${BASH_SOURCE[0]%/*}/setup.sh"
+no_such_step_that_leaves_home
+mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}" "$HOME/git"
+: >"$HOME/written"
+: >written-here
+printf '%s\n' "${beside:-missing} $came_from" "$DOT_TEST_SOURCE_HOME" "$DOT_TEST_HOST_HOME" "$HOME"
+SUITE
+cat >"$own_tests/setup.sh" <<'SUITE'
+. "${BASH_SOURCE[0]%/*}/helpers.sh"
+. "${BASH_SOURCE[0]%/*}/beside.sh"
+SUITE
+sed '/clean-env/d' "$own_tests/own-test" >"$own_tests/bare-test"
+_own_suite() { # DIRECTORY SUITE [ARGUMENT...]
+  (cd "$1" && shift &&
+    env -u DOT_TEST_SOURCE_HOME -u DOT_TEST_HOST_HOME DOT_TEST=1 HOME="$own_caller" \
+      TMPDIR="$own_tmp" XDG_CONFIG_HOME="$own_caller/.config" "$BASH" "$@" 2>/dev/null)
+}
+own_seen_caller=$own_caller$'\n'$own_caller
+own_before=$(cd "$own_caller" && find . | sort)
+for own_start in "/ $own_tests/own-test" "$own_caller/tree tests/own-test" "$own_tests own-test" \
+  "$own_tests ./own-test"; do
+  own_seen=$(_own_suite "${own_start%% *}" "${own_start#* }")
+  _assert_eq "own HOME: a suite started as ${own_start#* } finds its files and the caller's" \
+    "loaded nowhere"$'\n'"$own_seen_caller" "${own_seen%$'\n'*}"
+  _assert_eq "own HOME: started as ${own_start#* }, it has a folder of its own" \
+    home "$(basename "${own_seen##*$'\n'}")"
+done
+own_bare=$(_own_suite "$own_caller" "$own_tests/bare-test")
+_assert_eq "own HOME: a suite without clean-env.sh has one too" home "$(basename "${own_bare##*$'\n'}")"
+own_chosen=$(_tmpdir)
+_assert_eq "own HOME: one that the suite chose before stays" "$own_chosen" \
+  "$(_own_suite / "$own_tests/own-test" chosen "$own_chosen" | tail -n 1)"
+mv "$own_tests/setup.sh" "$own_tests/setup.saved"
+_assert_eq "own HOME: without its setup file, a suite has none that it can write to" \
+  "missing nowhere"$'\n'"$own_seen_caller"$'\n'/dev/null "$(_own_suite "$own_caller" "$own_tests/own-test")"
+mv "$own_tests/setup.saved" "$own_tests/setup.sh"
+_assert_eq "own HOME: the caller's stays as it was" "$own_before" "$(cd "$own_caller" && find . | sort)"
+
 # Without the helper, a suite would go on with no protection at all.
 unguarded=""
 for suite in "${helpers%/*/*}"/*-test; do

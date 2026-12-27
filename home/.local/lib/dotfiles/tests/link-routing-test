@@ -2,12 +2,12 @@
 . "$(dirname "$0")/nvim/clean-env.sh" || exit 1
 set -u
 . "${BASH_SOURCE[0]%/*}/nvim/helpers.sh" || exit 1
-config=$HOME/.config/ripgrep/config.editor
-fixture=$HOME/.local/lib/dotfiles/tests/fixtures/nvim-link-routes.tsv
+config=$DOT_TEST_SOURCE_HOME/.config/ripgrep/config.editor
+fixture=$DOT_TEST_SOURCE_HOME/.local/lib/dotfiles/tests/fixtures/nvim-link-routes.tsv
 nvim_test_contains 'ripgrep linkification uses the editor-owned host adapter' \
   '--hostname-bin=ripgrep-link-host' "$config"
 nvim_test_assert 'ripgrep host adapter is executable' \
-  test -x "$HOME/.local/bin/ripgrep-link-host"
+  test -x "$DOT_TEST_SOURCE_HOME/.local/bin/ripgrep-link-host"
 nvim_test_assert 'link route fixture is present' test -s "$fixture"
 
 route_check=$(_tmpdir)/route-check.py
@@ -64,7 +64,7 @@ printf 'route-host.invalid\n'
 EOF
 chmod +x "$rg_bin/termnav"
 rg_output=$(cd "$rg_tmp" && RIPGREP_LINK_HOST_LOG="$rg_host_log" \
-  RIPGREP_CONFIG_PATH="$config" PATH="$rg_bin:$HOME/.local/bin:$PATH" \
+  RIPGREP_CONFIG_PATH="$config" PATH="$rg_bin:$DOT_TEST_SOURCE_HOME/.local/bin:$PATH" \
   rg --color=always --with-filename -n needle src/main.lua)
 _assert_eq 'ripgrep host adapter delegates to the native Termnav command' \
   'link-host' "$(<"$rg_host_log")"
@@ -78,7 +78,7 @@ _assert_contains 'ripgrep hyperlink preserves the matched path and line' \
 cp "$rg_tmp/src/main.lua" "$rg_tmp/report:2026"
 cp "$rg_tmp/src/main.lua" "$rg_tmp/report"
 rg_output=$(cd "$rg_tmp" && RIPGREP_LINK_HOST_LOG="$rg_host_log" \
-  RIPGREP_CONFIG_PATH="$config" PATH="$rg_bin:$HOME/.local/bin:$PATH" \
+  RIPGREP_CONFIG_PATH="$config" PATH="$rg_bin:$DOT_TEST_SOURCE_HOME/.local/bin:$PATH" \
   rg --color=always --with-filename -n needle report:2026)
 rg_uri=$(printf '%s' "$rg_output" | python3 -c '
 import re

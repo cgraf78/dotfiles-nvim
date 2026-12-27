@@ -2,7 +2,7 @@
 . "$(dirname "$0")/nvim/clean-env.sh" || exit 1
 set -u
 . "${BASH_SOURCE[0]%/*}/nvim/helpers.sh" || exit 1
-fragment=$HOME/.config/tmux/conf.d/20-editor.conf
+fragment=$DOT_TEST_SOURCE_HOME/.config/tmux/conf.d/20-editor.conf
 fragment_content=$(<"$fragment")
 
 # The server, its panes, and every run-shell child inherit this environment.

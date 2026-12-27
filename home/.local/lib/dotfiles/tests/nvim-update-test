@@ -8,7 +8,7 @@ NVIM_TEST_PUBLIC_HOOK_API_LOG=$(_tmpdir)/public-hook-api.log
 export NVIM_TEST_PUBLIC_HOOK_API_LOG
 # The hook loads nothing from base compat.sh, so it needs no base modules.
 mkdir -p "$api_home/.local/lib/dotfiles/merge-hooks.d"
-cp "$HOME/.local/lib/dotfiles/merge-hooks.d/nvim.sh" \
+cp "$DOT_TEST_SOURCE_HOME/.local/lib/dotfiles/merge-hooks.d/nvim.sh" \
   "$api_home/.local/lib/dotfiles/merge-hooks.d/nvim.sh"
 nvim_test_load_merge_api "$api_home"
 if declare -F merge >/dev/null; then

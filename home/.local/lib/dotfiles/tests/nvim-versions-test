@@ -15,7 +15,7 @@ api_home=$(_tmpdir)/api-home
 NVIM_TEST_PUBLIC_HOOK_API_LOG=$(_tmpdir)/public-hook-api.log
 export NVIM_TEST_PUBLIC_HOOK_API_LOG
 mkdir -p "$api_home/.local/lib/dotfiles/merge-hooks.d"
-cp "$HOME/.local/lib/dotfiles/merge-hooks.d/nvim.sh" "$api_home/.local/lib/dotfiles/merge-hooks.d/nvim.sh"
+cp "$DOT_TEST_SOURCE_HOME/.local/lib/dotfiles/merge-hooks.d/nvim.sh" "$api_home/.local/lib/dotfiles/merge-hooks.d/nvim.sh"
 nvim_test_load_merge_api "$api_home"
 warnings=$(_tmpdir)/warnings
 # shellcheck disable=SC2329 # The hook calls it.
@@ -23,7 +23,7 @@ dot_hook_warn() { printf '%s\n' "$*" >>"$warnings"; }
 
 # Its parts run on their own below.
 # shellcheck disable=SC1091
-. "$HOME/.config/shdeps/hooks.d/neovim/start.sh"
+. "$DOT_TEST_SOURCE_HOME/.config/shdeps/hooks.d/neovim/start.sh"
 # The option of `mv` for a link in the place of the target, on the system that runs the
 # test and not on the one it plays.
 mv() {
@@ -38,8 +38,8 @@ mv() {
 # A Mac that runs this test may have a Santa of its own, which knows no fake editor. As a
 # function, it is no program that the hook could ask.
 santactl() { return 1; }
-source_home=$HOME
-launcher=$HOME/.local/bin/nvim
+source_home=$DOT_TEST_SOURCE_HOME
+launcher=$DOT_TEST_SOURCE_HOME/.local/bin/nvim
 
 # A home folder without Neovim.
 _fixture() {

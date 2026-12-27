@@ -230,7 +230,7 @@ nvim_test_doctor_version() {
 
 # A Mac can refuse to start a program, and shows a dialog when somebody tries.
 nvim_test_doctor_approval() {
-  local hooks=$HOME/.config/shdeps/hooks.d/neovim
+  local hooks=$DOT_TEST_SOURCE_HOME/.config/shdeps/hooks.d/neovim
   local HOME versions tools answer
   HOME=$(_tmpdir)
   versions=$HOME/.local/share/neovim/versions

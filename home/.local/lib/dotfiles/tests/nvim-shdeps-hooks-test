@@ -6,15 +6,15 @@ set -u
 echo "=== neovim hook ==="
 
 neovim_dep=$(awk '$1 == "neovim/neovim" { print; exit }' \
-  "$HOME/.config/shdeps/20-nvim.conf")
+  "$DOT_TEST_SOURCE_HOME/.config/shdeps/20-nvim.conf")
 _assert_contains "neovim: launcher-owned binary is custom managed" \
   "custom" "$neovim_dep"
 _assert_not_contains "neovim: shdeps install supports Android" \
   "os:!android" "$neovim_dep"
 _assert_not_contains "neovim: macOS package entry does not trust the public launcher" \
-  "neovim pkg nvim" "$(tr -s '[:space:]' ' ' <"$HOME/.config/shdeps/20-nvim.conf")"
+  "neovim pkg nvim" "$(tr -s '[:space:]' ' ' <"$DOT_TEST_SOURCE_HOME/.config/shdeps/20-nvim.conf")"
 tree_sitter_dep=$(awk '$1 == "tree-sitter-cli" { print; exit }' \
-  "$HOME/.config/shdeps/20-nvim.conf")
+  "$DOT_TEST_SOURCE_HOME/.config/shdeps/20-nvim.conf")
 _assert_contains "tree-sitter: editor capability selects the parser CLI" \
   "pkg tree-sitter" "$tree_sitter_dep"
 for package_mapping in \
@@ -30,7 +30,7 @@ for package_mapping in \
 done
 
 # shellcheck disable=SC1091
-. "$HOME/.config/shdeps/hooks.d/neovim/neovim.sh"
+. "$DOT_TEST_SOURCE_HOME/.config/shdeps/hooks.d/neovim/neovim.sh"
 
 nvim_home=$(_tmpdir)
 nvim_calls=$(_tmpdir)/calls.log
@@ -63,12 +63,12 @@ _assert_eq "neovim: Termux real binary points at native nvim" \
   "$(readlink "$nvim_home/neovim/neovim/bin/nvim")"
 
 echo "=== neovim pin ==="
-read -r pin repository tag extra <"$HOME/.config/shdeps/hooks.d/neovim/neovim-build.lock"
+read -r pin repository tag extra <"$DOT_TEST_SOURCE_HOME/.config/shdeps/hooks.d/neovim/neovim-build.lock"
 _assert_eq "neovim: the lock names one release" "neovim/neovim $pin " "$repository $tag $extra"
 _assert_eq "neovim: the lock has a checksum for each system" \
   "linux-arm64 linux-x86_64 macos-arm64 macos-x86_64 " \
   "$(awk 'NR > 1 && NF == 2 && length($2) == 64 && $2 !~ /[^0-9a-f]/ { print $1 }' \
-    "$HOME/.config/shdeps/hooks.d/neovim/neovim-build.lock" | LC_ALL=C sort | tr '\n' ' ')"
+    "$DOT_TEST_SOURCE_HOME/.config/shdeps/hooks.d/neovim/neovim-build.lock" | LC_ALL=C sort | tr '\n' ' ')"
 
 if [[ ${PREFIX_BEFORE:-} == *com.termux*/usr ]]; then
   echo "skipped: Termux leaves the version to its package manager"
@@ -76,7 +76,7 @@ if [[ ${PREFIX_BEFORE:-} == *com.termux*/usr ]]; then
 fi
 
 pin_hook=$(_tmpdir)
-cp "$HOME/.config/shdeps/hooks.d/neovim/"{neovim,start}.sh "$pin_hook/"
+cp "$DOT_TEST_SOURCE_HOME/.config/shdeps/hooks.d/neovim/"{neovim,start}.sh "$pin_hook/"
 # These tests decide about the system themselves, also when they run on a Mac.
 OSTYPE=linux-gnu
 # The option of `mv` for a link in the place of the target, on the system that runs the

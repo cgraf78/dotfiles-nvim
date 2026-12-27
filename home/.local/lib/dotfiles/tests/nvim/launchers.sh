@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 
 nvim_test_launchers() {
-  local launcher=$HOME/.local/bin/nvim result expected
+  local launcher=$DOT_TEST_SOURCE_HOME/.local/bin/nvim result expected
   local nvim_launcher_home nvim_launcher_cwd nvim_launcher_provider
   local nvim_reuse_home nvim_missing_rc nvim_missing_output
   local nvim_launcher_path=$PATH nvim_reuse_path=$PATH
