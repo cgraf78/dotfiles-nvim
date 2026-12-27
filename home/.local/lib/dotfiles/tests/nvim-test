@@ -24,7 +24,7 @@ _test_use_host_shdeps
 _test_managed_nvim_bin || exit 1
 NVIM_TEST_BIN=$REPLY
 _require_nvim_version "nvim-test" "$NVIM_TEST_BIN"
-export NVIM_TEST_LUA_DIR=$HOME/.config/nvim/lua
+export NVIM_TEST_LUA_DIR=$DOT_TEST_SOURCE_HOME/.config/nvim/lua
 _test_use_headless_runtime || exit "$?"
 
 # Resolve dependencies against the configuration under test, not the host's
@@ -32,7 +32,7 @@ _test_use_headless_runtime || exit "$?"
 # a new provider: the implementation may already be available in the shared
 # development checkout while the live fleet configuration cannot declare it
 # until the branch lands and `dot update` runs.
-SHDEPS_CONF_DIR="$HOME/.config/shdeps"
+SHDEPS_CONF_DIR="$DOT_TEST_SOURCE_HOME/.config/shdeps"
 export SHDEPS_CONF_DIR
 _test_prefer_system_git after-dotfiles || exit 1
 
@@ -45,8 +45,8 @@ _test_prefer_system_git after-dotfiles || exit 1
 # tools in the background, which needs the network, makes runs depend on
 # install timing, and leaves Go's read-only module cache in a fixture HOME.
 NVIM_TEST_LAZYVIM_JSON=$(_tmpdir)/lazyvim.json
-if [[ -f $HOME/.config/nvim/lazyvim.json ]]; then
-  cp "$HOME/.config/nvim/lazyvim.json" "$NVIM_TEST_LAZYVIM_JSON" || exit 1
+if [[ -f $DOT_TEST_SOURCE_HOME/.config/nvim/lazyvim.json ]]; then
+  cp "$DOT_TEST_SOURCE_HOME/.config/nvim/lazyvim.json" "$NVIM_TEST_LAZYVIM_JSON" || exit 1
 fi
 export NVIM_TEST_LAZYVIM_JSON
 NVIM_FULL_CONFIG_CMD='lua vim.g.disable_session_restore = true; vim.g.mason_disabled = true; vim.g.lazyvim_json = vim.env.NVIM_TEST_LAZYVIM_JSON'
@@ -61,7 +61,7 @@ _nvim_full_config_probe() {
   local result_file="$1" probe_file="$2" output
   output=$(NVIM_TEST_PROBE_FILE=$result_file NVIM_TEST_PROBE_SOURCE=$probe_file \
     "$NVIM_TEST_BIN" --headless -i NONE --cmd "$NVIM_FULL_CONFIG_CMD" \
-    -u "$HOME/.config/nvim/init.lua" -c 'lua
+    -u "$DOT_TEST_SOURCE_HOME/.config/nvim/init.lua" -c 'lua
       local ok, err = xpcall(function() dofile(vim.env.NVIM_TEST_PROBE_SOURCE) end, debug.traceback)
       if not ok then
         io.stderr:write(tostring(err), "\n")
@@ -216,7 +216,7 @@ _run_nvim_startup() {
 }
 startup_mock_timeout_kind=watchdog
 startup_rc=0
-_prepare_nvim_startup "$HOME/.bashrc" "$(_nvim_startup_budget)" || startup_rc=$?
+_prepare_nvim_startup "$DOT_TEST_SOURCE_HOME/.bashrc" "$(_nvim_startup_budget)" || startup_rc=$?
 _assert_eq "startup preparation: recovers from one timeout" "0" "$startup_rc"
 expected=$(printf '120\n60')
 _assert_eq "startup preparation: preserves the original attempt before retrying" \
@@ -225,7 +225,7 @@ _assert_eq "startup preparation: preserves the original attempt before retrying"
 : >"$startup_mock_log"
 startup_mock_timeout_kind=watchdog-always
 startup_rc=0
-startup_output=$(_prepare_nvim_startup "$HOME/.bashrc" "$(_nvim_startup_budget)") ||
+startup_output=$(_prepare_nvim_startup "$DOT_TEST_SOURCE_HOME/.bashrc" "$(_nvim_startup_budget)") ||
   startup_rc=$?
 _assert_eq "startup preparation: a second timeout is terminal" "124" "$startup_rc"
 _assert_eq "startup preparation: a terminal timeout says so" \
@@ -236,7 +236,7 @@ _assert_file_content "startup preparation: timeout retry runs only once" \
 : >"$startup_mock_log"
 startup_mock_timeout_kind=child
 startup_rc=0
-startup_output=$(_prepare_nvim_startup "$HOME/.bashrc" "$(_nvim_startup_budget)") ||
+startup_output=$(_prepare_nvim_startup "$DOT_TEST_SOURCE_HOME/.bashrc" "$(_nvim_startup_budget)") ||
   startup_rc=$?
 eval "$saved_run_nvim_startup"
 _assert_eq "startup preparation: does not retry a child status 124" "124" "$startup_rc"
@@ -307,7 +307,7 @@ _assert_not_contains "startup preparation: headless clone failure asks for no ke
 # shellcheck disable=SC2329
 _nvim_full_config_uninstalled() {
   _with_timeout 60 "$NVIM_TEST_BIN" --headless -i NONE --cmd "$NVIM_FULL_CONFIG_CMD" \
-    -u "$HOME/.config/nvim/init.lua" \
+    -u "$DOT_TEST_SOURCE_HOME/.config/nvim/init.lua" \
     -c 'lua local missing = {}; if vim.g.plugin_manager_missing then missing = { "lazy.nvim" } else for name, plugin in pairs(require("lazy.core.config").plugins) do if not plugin._.installed then missing[#missing + 1] = name end end end; table.sort(missing); io.stdout:write(table.concat(missing, ","))' \
     -c 'qa!' 2>/dev/null
 }
@@ -452,7 +452,7 @@ else
   NVIM_TEST_IMPORT_ORDER_FILE=$import_order_result \
     "$NVIM_TEST_BIN" --headless -i NONE \
     --cmd "$NVIM_FULL_CONFIG_CMD" \
-    -u "$HOME/.config/nvim/init.lua" \
+    -u "$DOT_TEST_SOURCE_HOME/.config/nvim/init.lua" \
     -c 'lua local modules=require("lazy.core.config").spec.modules; local lazyvim_index, extras_index, plugins_index, overrides_index, policy_index, valid; valid=true; for index, module in ipairs(modules) do if module == "lazyvim.plugins" then lazyvim_index=index elseif module == "dotfiles.lazyvim_extras" then extras_index=index elseif module == "plugins" then plugins_index=index elseif module == "dotfiles.plugin_overrides" then overrides_index=index elseif module == "dotfiles.final_policy" then policy_index=index end end; valid=lazyvim_index == 1 and extras_index and plugins_index and overrides_index and policy_index and extras_index < plugins_index and plugins_index < overrides_index and overrides_index < policy_index; for index, module in ipairs(modules) do if module:match("^lazyvim%.plugins%.extras%.") and (not plugins_index or index > plugins_index) then valid=false end end; vim.fn.writefile({valid and "lazy-import-order-ok" or table.concat(modules, ",")}, vim.env.NVIM_TEST_IMPORT_ORDER_FILE)' \
     -c 'qa!' >/dev/null 2>&1 || import_order_status=$?
   _assert_eq "startup: LazyVim import-order probe exits successfully" \
@@ -460,14 +460,14 @@ else
   _assert_file_content "startup: LazyVim extras load before custom plugins" \
     "lazy-import-order-ok" "$import_order_result"
 
-  if [[ -e $HOME/.config/nvim/lua/dotfiles/lazyvim_extras/dev.lua ]]; then
+  if [[ -e $DOT_TEST_SOURCE_HOME/.config/nvim/lua/dotfiles/lazyvim_extras/dev.lua ]]; then
     _pass "editor-only startup smoke is covered by the editor fixture"
   else
-    _assert_nvim_startup_budget "startup: .bashrc opens and exits within budget" "$HOME/.bashrc"
+    _assert_nvim_startup_budget "startup: .bashrc opens and exits within budget" "$DOT_TEST_SOURCE_HOME/.bashrc"
 
     result=$("$NVIM_TEST_BIN" --headless -i NONE \
       --cmd "$NVIM_FULL_CONFIG_CMD" \
-      -u "$HOME/.config/nvim/init.lua" \
+      -u "$DOT_TEST_SOURCE_HOME/.config/nvim/init.lua" \
       -c 'lua local plugins=require("lazy.core.config").plugins; local names={"nvim-lspconfig","mason.nvim","mason-lspconfig.nvim","conform.nvim","nvim-lint","lazydev.nvim","nvim-dap","mason-nvim-dap.nvim","copilot.lua","none-ls.nvim"}; local active={}; for _, name in ipairs(names) do if plugins[name] then table.insert(active, name) end end; table.sort(active); local inventory={}; for name, plugin in pairs(plugins) do if plugin.dir then table.insert(inventory, name .. "\t" .. plugin.dir) end end; table.sort(inventory); if vim.env.NVIM_TEST_GRAPH_INVENTORY and vim.env.NVIM_TEST_GRAPH_INVENTORY ~= "" then vim.fn.writefile(inventory, vim.env.NVIM_TEST_GRAPH_INVENTORY) end; print(table.concat(active, ","))' \
       -c 'qa!' 2>&1)
     _assert_eq "editor plugin graph excludes development-only tooling" "" "$result"
@@ -513,7 +513,7 @@ EOF
     # 'clipboard' so the put reads the test's register, not the host clipboard.
     result=$("$NVIM_TEST_BIN" --headless -i NONE \
       --cmd "$NVIM_FULL_CONFIG_CMD" \
-      -u "$HOME/.config/nvim/init.lua" \
+      -u "$DOT_TEST_SOURCE_HOME/.config/nvim/init.lua" \
       -c 'lua vim.api.nvim_exec_autocmds("User", { pattern = "VeryLazy", modeline = false }); local yanky = require("lazy.core.config").plugins["yanky.nvim"]; local before = yanky._.loaded ~= nil; vim.o.clipboard = ""; vim.fn.setreg("\"", "XYZ"); vim.api.nvim_buf_set_lines(0, 0, -1, false, { "ab" }); vim.api.nvim_win_set_cursor(0, { 1, 1 }); vim.api.nvim_feedkeys("p", "xt", false); print(tostring(before) .. "|" .. vim.api.nvim_get_current_line() .. "|" .. tostring(yanky._.loaded ~= nil))' \
       -c 'qa!' 2>&1)
     _assert_eq "p before any file open loads Yanky and pastes at the cursor" \
@@ -809,7 +809,7 @@ echo ""
 echo "=== editor plugins ==="
 
 scan_status=0
-result=$(rg -n "vim\\.keymap\\.set" "$HOME/.config/nvim/lua/plugins") || scan_status=$?
+result=$(rg -n "vim\\.keymap\\.set" "$DOT_TEST_SOURCE_HOME/.config/nvim/lua/plugins") || scan_status=$?
 if ((scan_status > 1)); then
   _fail "keymaps: could not scan plugin specs (rg exited $scan_status)"
 else
@@ -817,7 +817,7 @@ else
 fi
 
 result=$(_nvim_lua '
-  local specs = dofile(vim.fn.expand("~/.config/nvim/lua/plugins/workspace.lua"))
+  local specs = dofile(vim.env.DOT_TEST_SOURCE_HOME .. "/.config/nvim/lua/plugins/workspace.lua")
   local workspace_spec
   for _, spec in ipairs(specs) do
     if spec[1] == "cgraf78/nvim-workspace" then
@@ -849,7 +849,7 @@ result=$(_nvim_lua '
       setup_opts = opts
     end,
   }
-  local specs = dofile(vim.fn.expand("~/.config/nvim/lua/plugins/workspace.lua"))
+  local specs = dofile(vim.env.DOT_TEST_SOURCE_HOME .. "/.config/nvim/lua/plugins/workspace.lua")
   for _, spec in ipairs(specs) do
     if spec[1] == "cgraf78/nvim-workspace" then
       spec.config(nil, { marker = true })
@@ -906,7 +906,7 @@ result=$(_nvim_lua "
     branch = function() return 'slow-path' end,
   }
   package.loaded.persistence = persistence
-  local specs = dofile(vim.fn.expand('~/.config/nvim/lua/plugins/workspace.lua'))
+  local specs = dofile(vim.env.DOT_TEST_SOURCE_HOME .. '/.config/nvim/lua/plugins/workspace.lua')
   for _, spec in ipairs(specs) do
     if spec[1] == 'folke/persistence.nvim' then
       spec.config(nil, {})
@@ -981,7 +981,7 @@ else
       return passes, #marks > 0 and vim.inspect(marks)
     end
     local _, expected = colors()
-    for _, spec in ipairs(dofile(vim.fn.expand("~/.config/nvim/lua/plugins/ui.lua"))) do
+    for _, spec in ipairs(dofile(vim.env.DOT_TEST_SOURCE_HOME .. "/.config/nvim/lua/plugins/ui.lua")) do
       if spec[1] == "HiPhish/rainbow-delimiters.nvim" then
         spec.init()
       end
@@ -1009,7 +1009,7 @@ result=$(_nvim_lua '
       return "/tmp/repo"
     end,
   }
-  local specs = dofile(vim.fn.expand("~/.config/nvim/lua/plugins/workspace.lua"))
+  local specs = dofile(vim.env.DOT_TEST_SOURCE_HOME .. "/.config/nvim/lua/plugins/workspace.lua")
   for _, spec in ipairs(specs) do
     if spec[1] == "nvim-telescope/telescope.nvim" then
       spec.init()
@@ -1059,7 +1059,7 @@ result=$(_nvim_lua '
       return "/workspace/root"
     end,
   }
-  local specs = dofile(vim.fn.expand("~/.config/nvim/lua/plugins/workspace.lua"))
+  local specs = dofile(vim.env.DOT_TEST_SOURCE_HOME .. "/.config/nvim/lua/plugins/workspace.lua")
   for _, spec in ipairs(specs) do
     if spec[1] == "nvim-neo-tree/neo-tree.nvim" then
       local opts = spec.opts()
@@ -1098,7 +1098,7 @@ echo "=== command-palette: sort_entries ==="
 
 # Sort by type rank: key < telescope < cmd
 result=$(_nvim_lua '
-  local cp = dofile(vim.fn.expand("~/.config/nvim/lua/config/command-palette.lua"))
+  local cp = dofile(vim.env.DOT_TEST_SOURCE_HOME .. "/.config/nvim/lua/config/command-palette.lua")
   local entries = {
     {key = ":Foo", desc = "foo", type = "cmd"},
     {key = "Telescope", desc = "bar", type = "telescope"},
@@ -1114,7 +1114,7 @@ _assert_eq "sort: type rank order" "$expected" "$result"
 
 # Same type sorts by key
 result=$(_nvim_lua '
-  local cp = dofile(vim.fn.expand("~/.config/nvim/lua/config/command-palette.lua"))
+  local cp = dofile(vim.env.DOT_TEST_SOURCE_HOME .. "/.config/nvim/lua/config/command-palette.lua")
   local entries = {
     {key = "<C-z>", desc = "undo", type = "key"},
     {key = "<C-a>", desc = "all", type = "key"},
@@ -1129,7 +1129,7 @@ _assert_eq "sort: same type by key" "<C-a>,<C-f>,<C-z>" "$result"
 
 # Same key sorts by desc
 result=$(_nvim_lua '
-  local cp = dofile(vim.fn.expand("~/.config/nvim/lua/config/command-palette.lua"))
+  local cp = dofile(vim.env.DOT_TEST_SOURCE_HOME .. "/.config/nvim/lua/config/command-palette.lua")
   local entries = {
     {key = "<C-p>", desc = "zebra", type = "key"},
     {key = "<C-p>", desc = "alpha", type = "key"},
@@ -1141,7 +1141,7 @@ _assert_eq "sort: same key by desc" "alpha,zebra" "$result"
 
 # Unknown type sorts last
 result=$(_nvim_lua '
-  local cp = dofile(vim.fn.expand("~/.config/nvim/lua/config/command-palette.lua"))
+  local cp = dofile(vim.env.DOT_TEST_SOURCE_HOME .. "/.config/nvim/lua/config/command-palette.lua")
   local entries = {
     {key = "x", desc = "unknown", type = "custom"},
     {key = "<C-p>", desc = "key", type = "key"},
@@ -1156,7 +1156,7 @@ echo "=== command-palette: add_keymaps ==="
 
 # Adds keymaps with dedup
 result=$(_nvim_lua '
-  local cp = dofile(vim.fn.expand("~/.config/nvim/lua/config/command-palette.lua"))
+  local cp = dofile(vim.env.DOT_TEST_SOURCE_HOME .. "/.config/nvim/lua/config/command-palette.lua")
   local entries = {}
   local seen = {}
   local keymaps = {
@@ -1174,7 +1174,7 @@ _assert_eq "add_keymaps: dedup and space replace" "$expected" "$result"
 
 # Suffix appended
 result=$(_nvim_lua '
-  local cp = dofile(vim.fn.expand("~/.config/nvim/lua/config/command-palette.lua"))
+  local cp = dofile(vim.env.DOT_TEST_SOURCE_HOME .. "/.config/nvim/lua/config/command-palette.lua")
   local entries = {}
   local seen = {}
   cp.add_keymaps(entries, seen, {{lhs = "gd", desc = "Go to def"}}, " [buf]")
@@ -1184,7 +1184,7 @@ _assert_eq "add_keymaps: suffix appended" "Go to def [buf]" "$result"
 
 # Skips keymaps without desc
 result=$(_nvim_lua '
-  local cp = dofile(vim.fn.expand("~/.config/nvim/lua/config/command-palette.lua"))
+  local cp = dofile(vim.env.DOT_TEST_SOURCE_HOME .. "/.config/nvim/lua/config/command-palette.lua")
   local entries = {}
   local seen = {}
   cp.add_keymaps(entries, seen, {
@@ -1198,7 +1198,7 @@ _assert_eq "add_keymaps: skips empty/missing desc" "1" "$result"
 
 # Entry fields are set correctly
 result=$(_nvim_lua '
-  local cp = dofile(vim.fn.expand("~/.config/nvim/lua/config/command-palette.lua"))
+  local cp = dofile(vim.env.DOT_TEST_SOURCE_HOME .. "/.config/nvim/lua/config/command-palette.lua")
   local entries = {}
   local seen = {}
   cp.add_keymaps(entries, seen, {{lhs = "gd", desc = "Go to def"}}, nil)
@@ -1212,7 +1212,7 @@ _assert_eq "add_keymaps: sets type, lhs, key fields" "$expected" "$result"
 
 # Cross-call dedup: buf keymaps block same lhs from globals (how build_entries uses it)
 result=$(_nvim_lua '
-  local cp = dofile(vim.fn.expand("~/.config/nvim/lua/config/command-palette.lua"))
+  local cp = dofile(vim.env.DOT_TEST_SOURCE_HOME .. "/.config/nvim/lua/config/command-palette.lua")
   local entries = {}
   local seen = {}
   cp.add_keymaps(entries, seen, {{lhs = "gd", desc = "Go to def"}}, " [buf]")
@@ -1525,7 +1525,7 @@ result=$(_nvim_lua '
   package.loaded["nvim_workspace.navigation"] = {
     goto_mouse = function() end,
   }
-  local specs = dofile(vim.fn.expand("~/.config/nvim/lua/plugins/workspace.lua"))
+  local specs = dofile(vim.env.DOT_TEST_SOURCE_HOME .. "/.config/nvim/lua/plugins/workspace.lua")
   for _, spec in ipairs(specs) do
     if spec[1] == "cgraf78/nvim-workspace" then
       spec.init()
@@ -1604,9 +1604,9 @@ _assert_eq "termnav wrapper: injects only BufferLine policy and reuses one conte
   "$expected" "$result"
 
 _assert_file_missing "termnav wrapper: retired nvim opener forwarding module is removed" \
-  "$HOME/.config/nvim/lua/config/nvim-tmux-open.lua"
+  "$DOT_TEST_SOURCE_HOME/.config/nvim/lua/config/nvim-tmux-open.lua"
 _assert_file_missing "termnav wrapper: retired WezTerm variable forwarding module is removed" \
-  "$HOME/.config/nvim/lua/config/wezterm-vars.lua"
+  "$DOT_TEST_SOURCE_HOME/.config/nvim/lua/config/wezterm-vars.lua"
 
 # ---------------------------------------------------------------------------
 # Tests: remote vim.ui.open forwarding
@@ -1682,7 +1682,7 @@ _remote_open_case() {
       if vim.env.REMOTE_OPEN_CMD then
         opt.cmd = { vim.env.REMOTE_OPEN_CMD }
       end
-      local remote_open = dofile(vim.fn.expand("~/.config/nvim/lua/config/remote-open.lua"))
+      local remote_open = dofile(vim.env.DOT_TEST_SOURCE_HOME .. "/.config/nvim/lua/config/remote-open.lua")
       remote_open.setup()
       local open = function()
         return vim.ui.open(vim.env.REMOTE_OPEN_TARGET, opt)
@@ -1799,7 +1799,7 @@ result=$(
   vim.uv.fs_readlink = function(path)
     return path == "/proc/self/fd/2" and "/dev/pts/77" or nil
   end
-  local remote_open = dofile(vim.fn.expand("~/.config/nvim/lua/config/remote-open.lua"))
+  local remote_open = dofile(vim.env.DOT_TEST_SOURCE_HOME .. "/.config/nvim/lua/config/remote-open.lua")
   remote_open.setup()
   print(type(vim.ui.open(vim.env.REMOTE_OPEN_TARGET)))
 '
@@ -1818,7 +1818,7 @@ result=$(
   vim.ui.open = function()
     calls = calls + 1
   end
-  local remote_open = dofile(vim.fn.expand("~/.config/nvim/lua/config/remote-open.lua"))
+  local remote_open = dofile(vim.env.DOT_TEST_SOURCE_HOME .. "/.config/nvim/lua/config/remote-open.lua")
   remote_open.setup()
   remote_open.setup()
   vim.ui.open("https://example.com")
@@ -1920,7 +1920,7 @@ _clipboard_case() {
     if vim.env.CLIPBOARD_DISABLED == "1" then
       vim.g.loaded_clipboard_provider = 0
     end
-    local clipboard = dofile(vim.fn.expand("~/.config/nvim/lua/config/clipboard.lua"))
+    local clipboard = dofile(vim.env.DOT_TEST_SOURCE_HOME .. "/.config/nvim/lua/config/clipboard.lua")
     clipboard.setup()
     clipboard.setup()
     local option_after_setup = vim.o.clipboard
@@ -2105,6 +2105,6 @@ _assert_eq "clipboard: UIs without a terminal, such as vscode-neovim, are left a
 # assume-remote flag; every full-config run here is headless, so a missing
 # call would otherwise go unnoticed.
 _assert_eq "clipboard: autocmds.lua installs the provider" "1" \
-  "$(grep -Fxc 'require("config.clipboard").setup()' "$HOME/.config/nvim/lua/config/autocmds.lua")"
+  "$(grep -Fxc 'require("config.clipboard").setup()' "$DOT_TEST_SOURCE_HOME/.config/nvim/lua/config/autocmds.lua")"
 
 _test_summary

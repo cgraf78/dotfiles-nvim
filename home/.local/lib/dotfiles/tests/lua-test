@@ -12,7 +12,7 @@ mkdir -p "$fixture/.config/nvim/lua/config" \
   "$fixture/.local/lib/shdeps/shdeps" \
   "$fixture/.local/share/cgraf78/termnav/lua/termnav" \
   "$fixture/assets/dir"
-cp "$HOME/.config/nvim/lua/config/dot-runtime.lua" \
+cp "$DOT_TEST_SOURCE_HOME/.config/nvim/lua/config/dot-runtime.lua" \
   "$fixture/.config/nvim/lua/config/dot-runtime.lua"
 printf '%s\n' 'return { marker = "termnav" }' \
   >"$fixture/.local/share/cgraf78/termnav/lua/termnav/init.lua"

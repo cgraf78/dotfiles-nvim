@@ -24,8 +24,8 @@ _require_nvim_version "nvim-keymaps-test" "$NVIM_TEST_BIN"
 # without also redirecting which keymap modules it loads. Neovim's require
 # searches the config directory's lua/ before package.path, so pin that
 # directory to the same tree.
-export NVIM_TEST_LUA_DIR=$HOME/.config/nvim/lua
-XDG_CONFIG_HOME=$HOME/.config
+export NVIM_TEST_LUA_DIR=$DOT_TEST_SOURCE_HOME/.config/nvim/lua
+XDG_CONFIG_HOME=$DOT_TEST_SOURCE_HOME/.config
 export XDG_CONFIG_HOME
 _test_use_headless_runtime || exit "$?"
 _test_use_nvim_state || exit 1

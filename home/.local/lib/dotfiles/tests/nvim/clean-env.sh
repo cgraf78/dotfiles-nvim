@@ -13,8 +13,8 @@
 # TEST_ENV_CLEAN_PID proves that this very process was started clean, and the
 # mark of a parent never counts.
 #
-# HOME is passed on and names a directory that can hold a login. A test that
-# starts a program which looks for one there needs a HOME of its own.
+# HOME names a directory that can hold a login, and a live account. So no suite
+# keeps it, see the end of this file.
 #
 # To let a test switch through, add its exact name. Never add a prefix: a new
 # setting that names a credential would come with it. Keep this file compatible
@@ -58,7 +58,7 @@ _clean_env_names=(
 
 # Collects `NAME=value` arguments for `env -i` in _clean_env.
 _clean_env_collect() {
-  local exported name preload
+  local exported name preload temporary=${TMPDIR:-/tmp}
 
   exported=$'\n'$(compgen -e)$'\n' || return
   _clean_env=("TEST_ENV_CLEAN_PID=$$")
@@ -70,6 +70,9 @@ _clean_env_collect() {
         ;;
     esac
     [[ "$exported" == *$'\n'"$name"$'\n'* ]] || continue
+    # `dot test` gives each suite folders of its own by these, in its temporary
+    # one. From a shell, they can name those of its user.
+    [[ $name != XDG_* || ${!name} == "${temporary%/}"/* ]] || continue
     case "$name" in
       # The address of a proxy can hold a user name and a password.
       *_PROXY | *_proxy) [[ "${!name}" != *@* ]] || continue ;;
@@ -94,8 +97,27 @@ if [[ "${TEST_ENV_CLEAN_PID:-}" != "$$" ]]; then
   # A trace would print the address of a proxy, with its login.
   { set +x; } 2>/dev/null
   _clean_env_collect || exit 1
+  # A suite loads its files from beside itself, also after it has changed the
+  # directory. So a relative path would end here with files that are missing.
+  _clean_env_suite=$0
+  [[ $0 == /* || ! -f $PWD/$0 ]] || _clean_env_suite=$PWD/$0
   exec env -i "${_clean_env[@]}" "$BASH" \
-    ${_clean_env_options:+"-$_clean_env_options"} "$0" "$@" || exit
+    ${_clean_env_options:+"-$_clean_env_options"} "$_clean_env_suite" "$@" || exit
 fi
 unset TEST_ENV_CLEAN_PID _clean_env _clean_env_names
 unset -f _clean_env_collect
+
+# No suite works in the HOME of its caller, by `dot test` or by hand. When each
+# suite left that HOME by itself, one that had lost its setup file went on there,
+# and wrote its fixtures into a live account. So from its first command on, a
+# suite has a HOME below which nothing can exist, and helpers.sh replaces it with
+# an empty folder. A suite reads the caller's files through these two, as `dot
+# test` names them: the tree with the sources, and the home with what is installed.
+export DOT_TEST_SOURCE_HOME="${DOT_TEST_SOURCE_HOME:-${HOME:-}}"
+export DOT_TEST_HOST_HOME="${DOT_TEST_HOST_HOME:-${HOME:-}}"
+export HOME=/dev/null
+# Nor does it stay in the directory of its caller, which can be that HOME: a
+# fixture path that is empty by mistake means the current directory. Without
+# OLDPWD, a `cd -` does not lead back there either.
+cd / || exit 1
+unset OLDPWD
