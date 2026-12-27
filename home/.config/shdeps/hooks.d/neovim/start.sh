@@ -9,8 +9,7 @@
 # not change what the user has.
 _neovim_allowed() {
   local santactl decision limit=()
-  # Homebrew's is a link to a place that Santa allows, and this can be called through one.
-  [[ "$OSTYPE" == darwin* && -x "$1" && ! -L "$1" ]] || return 0
+  [[ "$OSTYPE" == darwin* && -x "$1" ]] || return 0
   santactl=$(command -v santactl) || santactl=/usr/local/bin/santactl
   [[ -x "$santactl" ]] || return 0
   # It takes 0.3 seconds. Perl is a time limit for a Santa that hangs.
@@ -39,7 +38,7 @@ _neovim_runs() {
 _neovim_launched() {
   local kept="" version
   { read -r kept <"$HOME/.config/nvim/keep-version"; } 2>/dev/null || :
-  [[ "$kept" == [v0-9]* || "$kept" == homebrew ]] || kept=""
+  [[ "$kept" == [v0-9]* ]] || kept=""
   for version in "$kept" "v$kept" current; do
     if [[ -n "$version" && -x "$1/$version/bin/nvim" ]]; then
       printf '%s\n' "$version"
