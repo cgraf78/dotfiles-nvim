@@ -321,12 +321,14 @@ _nvim_full_config_missing() {
 }
 
 # Say that the checks $1 do not run, because the private copy lacks the plugins $2, a
-# list with commas. A host can lack a plugin that a branch adds. One that the host has was
-# lost on the way here, and the suite must not pass without its checks.
+# list with commas. A host can lack a plugin that a branch adds, or have only half of one
+# (lazy.nvim calls it not installed, and the copy has the same half). A folder that only
+# the host has was lost on the way here, and the suite must not pass without its checks.
 _skip_without_plugins() {
   local plugin
   for plugin in ${2//,/ }; do
-    if [[ -d ${DOT_TEST_HOST_HOME:-$HOME}/.local/share/nvim/lazy/$plugin ]]; then
+    if [[ -d ${DOT_TEST_HOST_HOME:-$HOME}/.local/share/nvim/lazy/$plugin &&
+      ! -d $XDG_DATA_HOME/nvim/lazy/$plugin ]]; then
       _fail "$1 did not run: this host has $plugin, but its copy for the test does not"
       return
     fi
@@ -335,13 +337,19 @@ _skip_without_plugins() {
 }
 
 skip_home=$(_tmpdir)
-mkdir -p "$skip_home/.local/share/nvim/lazy/foo.nvim"
+mkdir -p "$skip_home/.local/share/nvim/lazy/"{foo,half}.nvim "$skip_home/copy/nvim/lazy/half.nvim"
 _assert_eq "skipped checks: a plugin that the host lacks is named, and nothing passes" \
   "  SKIP: some checks: host plugin cache lacks bar.nvim (run dot update)" \
-  "$(DOT_TEST_HOST_HOME=$skip_home _skip_without_plugins "some checks" bar.nvim 2>&1)"
+  "$(DOT_TEST_HOST_HOME=$skip_home XDG_DATA_HOME=$skip_home/copy \
+    _skip_without_plugins "some checks" bar.nvim 2>&1)"
+_assert_eq "skipped checks: a plugin that is incomplete on the host and in the copy is no loss" \
+  "  SKIP: some checks: host plugin cache lacks half.nvim (run dot update)" \
+  "$(DOT_TEST_HOST_HOME=$skip_home XDG_DATA_HOME=$skip_home/copy \
+    _skip_without_plugins "some checks" half.nvim 2>&1)"
 _assert_contains "skipped checks: a plugin that the host has is a failure" \
   "some checks did not run: this host has foo.nvim" \
-  "$(DOT_TEST_HOST_HOME=$skip_home _skip_without_plugins "some checks" bar.nvim,foo.nvim 2>&1)"
+  "$(DOT_TEST_HOST_HOME=$skip_home XDG_DATA_HOME=$skip_home/copy \
+    _skip_without_plugins "some checks" bar.nvim,foo.nvim 2>&1)"
 
 # Make the composed config ready for the full-config checks, or set REPLY to
 # why it is not and return 1. An explicit NVIM_TEST_DATA_HOME may start empty
@@ -435,7 +443,7 @@ NVIM_TEST_PLUGIN_INSTALL_DISABLED=$saved_nvim_test_plugin_install_disabled
 
 full_config_missing=$(_nvim_full_config_missing)
 if [[ -n $full_config_missing ]]; then
-  _skip_without_plugins "full-config checks" "$full_config_missing"
+  _skip_without_plugins "nvim: full-config checks" "$full_config_missing"
 elif ! _ready_nvim_full_config; then
   _fail "full-config checks did not run: $REPLY"
 else
