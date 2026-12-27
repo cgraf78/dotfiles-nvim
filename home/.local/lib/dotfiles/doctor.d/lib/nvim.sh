@@ -577,7 +577,7 @@ _dr_check_nvim_version() {
   { read -r kept <"$HOME/.config/nvim/keep-version"; } 2>/dev/null || :
   if [[ -z $pin || $version == "$pin" || ! ${OSTYPE:-} =~ ^(linux-(gnu|musl)|darwin) ]]; then
     _dr_ok "nvim installed" "$version"
-  elif [[ ${kept#v} == "${version#v}" || $kept == homebrew ]]; then
+  elif [[ ${kept#v} == "${version#v}" ]]; then
     _dr_ok "nvim installed" "$version, held by keep-version; other hosts use $pin"
   else
     _dr_warn "nvim is not the version that other hosts use" \

@@ -297,48 +297,30 @@ EOF
 cat >"$tools/brew" <<'EOF'
 #!/bin/sh
 echo "brew $*" >>"${0%/*}/asked"
-case "$*" in
-  "list neovim") exit 1 ;;
-  "--prefix neovim") echo "${0%/*}/homebrew" ;;
-esac
 EOF
-mkdir -p "$tools/homebrew/bin"
-printf '#!/bin/sh\necho "NVIM v0.0.5"\n' >"$tools/homebrew/bin/nvim"
-chmod +x "$tools/santactl" "$tools/brew" "$tools/homebrew/bin/nvim"
+chmod +x "$tools/santactl" "$tools/brew"
 PATH=$tools:$PATH
 _fixture
 _pin v0.1.0
 _assert_eq "neovim: a new Mac gets the pinned version" "installed v0.1.0" "$(_converge)"
 _assert_contains "neovim: with its file" "/nvim-macos-arm64.tar.gz" "$(cat "$nvim_calls")"
-_assert_not_contains "neovim: and does not need Homebrew" brew "$(cat "$tools/asked")"
 echo v0.2.0 >"$tools/refuse"
 _pin v0.2.0
-_assert_eq "neovim: a refused version is put beside the old one" "installed v0.1.0" "$(_converge)"
+_assert_eq "neovim: a refused version is put beside the old one" "installed v0.2.0" "$(_converge)"
 _assert_eq "neovim: and waits there" "current v0.1.0 v0.2.0 " "$(_folders)"
 : >"$nvim_calls"
-_assert_eq "neovim: another update does not download it again" "kept v0.1.0 " "$(_converge) $(cat "$nvim_calls")"
+_assert_eq "neovim: another update does not download it again" "kept v0.2.0 " "$(_converge) $(cat "$nvim_calls")"
+_assert_eq "neovim: and the old one goes on" v0.1.0 "$(readlink "$root/versions/current")"
 rm "$tools/refuse"
-_assert_eq "neovim: until it is approved" "kept v0.2.0" "$(_converge)"
+_assert_eq "neovim: also after the approval" "kept v0.2.0" "$(_converge)"
 echo v0.2.0 >"$tools/refuse"
 _fixture
 : >"$nvim_calls"
-_assert_eq "neovim: a new Mac that refuses it" "installed v0.0.5" "$(_converge)"
-_assert_contains "neovim: gets Homebrew's" "pkg:brew:neovim" "$(cat "$nvim_calls")"
-_assert_eq "neovim: which starts" homebrew "$(readlink "$root/versions/current")"
-_assert_eq "neovim: and stays while the other one waits" "kept v0.0.5" "$(_converge)"
+_assert_eq "neovim: a new Mac that refuses it" "installed v0.2.0" "$(_converge)"
+_assert_eq "neovim: leaves the choice to the merge hook" "v0.2.0 " "$(_folders)"
+_assert_not_contains "neovim: without a package" pkg: "$(cat "$nvim_calls")"
 : >"$nvim_calls"
-rm "$tools/homebrew/bin/nvim"
-_assert_contains "neovim: without Homebrew's, it says what is missing" failed "$(_converge)"
-_assert_contains "neovim: in one line" "v0.2.0 waits for its approval" "$(cat "$nvim_calls")"
-_assert_not_contains "neovim: and downloads nothing again" "curl " "$(cat "$nvim_calls")"
-rm "$tools/refuse"
-_assert_eq "neovim: after the approval it is there" "kept v0.2.0" "$(_converge)"
-ln -sfn v0.2.0 "$root/versions/current"
-echo v0.2.0 >"$tools/refuse"
-printf '#!/bin/sh\necho "NVIM v0.0.5"\n' >"$tools/homebrew/bin/nvim"
-chmod +x "$tools/homebrew/bin/nvim"
-_assert_eq "neovim: when the approval is taken back" "installed v0.0.5" "$(_converge)"
-_assert_eq "neovim: Homebrew's takes over" homebrew "$(readlink "$root/versions/current")"
+_assert_eq "neovim: and does not download it again" "kept v0.2.0 " "$(_converge) $(cat "$nvim_calls")"
 rm "$tools/refuse"
 # Santa can be busy for a moment, and each question can hit it. That changes nothing.
 _silent() {
@@ -365,10 +347,23 @@ _fixture
 _pin v0.1.0
 _converge >/dev/null
 _silent "the version in use" v0.1.0
-echo v0.2.0 >"$tools/refuse"
+# The first question is about the new version, the second one about the one in use.
 _pin v0.2.0
+echo 1 9 >"$tools/silent"
+_converge >/dev/null
+rm "$tools/silent"
+_assert_eq "neovim: no answer about the version in use leaves it in use beside a new one" \
+  "v0.1.0 current v0.1.0 v0.2.0 " "$(readlink "$root/versions/current") $(_folders)"
+rm -r "$root/versions/v0.2.0"
+echo v0.2.0 >"$tools/refuse"
 _converge >/dev/null
 _silent "beside a refused one" v0.2.0
+printf 'v0.1.0\nv0.2.0\n' >"$tools/refuse"
+rm -r "$root/versions/v0.2.0"
+_converge >/dev/null
+_assert_eq "neovim: a new one that is refused does not replace one that is refused, too" v0.1.0 \
+  "$(readlink "$root/versions/current")"
+echo v0.2.0 >"$tools/refuse"
 _silent "beside the one in use" v0.1.0
 # shdeps update --reinstall does not ask whether it is there.
 : >"$nvim_calls"
@@ -379,11 +374,10 @@ rm "$tools/refuse"
 _fixture
 : >"$nvim_calls"
 echo 0 9 >"$tools/silent"
-_assert_contains "neovim: a new Mac without an answer waits" failed "$(_converge)"
-_assert_contains "neovim: and says so" "v0.2.0 waits: Santa did not say" "$(cat "$nvim_calls")"
-_assert_not_contains "neovim: without Homebrew's" pkg: "$(cat "$nvim_calls")"
+_assert_eq "neovim: a new Mac without an answer has it, too" "installed v0.2.0" "$(_converge)"
+_assert_eq "neovim: also without a choice" "v0.2.0 " "$(_folders)"
 rm "$tools/silent"
-_assert_eq "neovim: until the answer comes" "kept v0.2.0" "$(_converge)"
+_assert_not_contains "neovim: no Mac asks Homebrew" brew "$(cat "$tools/asked")"
 OSTYPE=linux-gnu
 build=linux-x86_64
 machine=x86_64

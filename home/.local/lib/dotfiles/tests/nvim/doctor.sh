@@ -224,9 +224,6 @@ nvim_test_doctor_version() {
   echo 0.1.0 >"$keep"
   _nvim_doctor_version_case 'also without its v' linux-gnu \
     "$installed, held by keep-version; other hosts use v0.2.0"
-  echo homebrew >"$keep"
-  _nvim_doctor_version_case "also Homebrew's" darwin25 \
-    "$installed, held by keep-version; other hosts use v0.2.0"
   echo v0.0.9 >"$keep"
   _nvim_doctor_version_case 'a kept version that is gone holds nothing' linux-gnu "$other"
 }

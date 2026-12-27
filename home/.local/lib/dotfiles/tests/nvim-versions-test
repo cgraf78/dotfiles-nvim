@@ -410,12 +410,6 @@ echo v9.9.9 >"$HOME/.config/nvim/keep-version"
 _assert_eq 'a version that is not there does not keep Neovim from starting' 'NVIM v0.3.0' "$(_started)"
 : >"$HOME/.config/nvim/keep-version"
 _assert_eq 'nor does an empty file' 'NVIM v0.3.0' "$(_started)"
-mkdir -p "$root/versions/homebrew/bin"
-printf '#!/bin/sh\necho "NVIM v0.1.5"\n' >"$root/versions/homebrew/bin/nvim"
-chmod +x "$root/versions/homebrew/bin/nvim"
-echo homebrew >"$HOME/.config/nvim/keep-version"
-_assert_eq "keep-version can name Homebrew's" 'NVIM v0.1.5' "$(_started)"
-: >"$HOME/.config/nvim/keep-version"
 rm -r "$root/versions" "$root/neovim"
 _install_original v0.3.0
 _assert_eq 'without versions it starts the installed one' 'NVIM v0.3.0' "$(_started)"
@@ -423,16 +417,14 @@ _assert_eq 'without versions it starts the installed one' 'NVIM v0.3.0' "$(_star
 echo '=== Neovim versions: a Mac ==='
 # With Santa, a new program waits for its approval. This one says what $HOME/approved lists.
 _fixture
-mkdir -p "$HOME/homebrew" "$root/neovim/bin" "$HOME/tools"
-printf '#!/bin/sh\necho "NVIM v0.1.5"\n' >"$HOME/homebrew/nvim"
-chmod +x "$HOME/homebrew/nvim"
-ln -s "$HOME/homebrew/nvim" "$root/neovim/bin/nvim"
+mkdir -p "$HOME/tools"
 : >"$HOME/approved"
 echo 'Blocked (Unknown, Lockdown mode)' >"$HOME/refusal"
 cat >"$HOME/tools/santactl" <<'EOF'
 #!/bin/sh
 [ "$1 $2 $3" = 'fileinfo --key Expected Decision' ] || exit 1
 version=$("$4" ask-nothing | sed 's/NVIM //')
+! grep -qx "$version" "${0%/*}/../silent" 2>/dev/null || exit 1
 grep -qx "$version" "${0%/*}/../approved" && echo 'Allowed by rule' || cat "${0%/*}/../refusal"
 EOF
 chmod +x "$HOME/tools/santactl"
@@ -445,7 +437,11 @@ _mac() {
     OSTYPE=darwin25
     # shellcheck disable=SC2329 # The hook calls it.
     dot_hook_log() { printf '%s\n' "$*"; }
-    if [[ "${1:-}" == merge ]]; then
+    if [[ "${1:-}" == merge* ]]; then
+      if [[ "$1" == merge-open ]]; then
+        # shellcheck disable=SC2329 # The hook calls it.
+        _nvim_idle() { return 1; }
+      fi
       # shellcheck disable=SC2329 # The hook looks for it.
       pgrep() { return 1; }
       # shellcheck disable=SC2329 # The hook calls it.
@@ -460,44 +456,67 @@ _mac() {
     fi
     _nvim_version_publish "$root"
     [[ "${1:-}" == open ]] || _nvim_version_use "$root"
+    _nvim_approval "$root/versions" || :
   )
 }
+# What the user is told, and which version the launcher starts.
+_told() {
+  : >"$warnings"
+  _mac "$@"
+  cat "$warnings"
+  readlink "$root/versions/current"
+}
+_waits() {
+  printf '%s waits until you approve it in Santa (SHA-256 %s); %s' "$1" \
+    "$(_neovim_sha256 "$root/versions/$1/bin/nvim")" "$2"
+}
+_install v0.1.0
+_assert_eq 'the first one is current also without an approval, so that Santa asks' \
+  "$(_waits v0.1.0 'start nvim to be asked')"$'\nv0.1.0' "$(_told)"
+_assert_eq 'every update says so, also with an editor open' \
+  "$(_waits v0.1.0 'start nvim to be asked')"$'\nv0.1.0' "$(_told open)"
 _install v0.2.0
-said=$(_mac)
-_assert_contains 'a refused version is named' \
-  "Santa refuses v0.2.0 until you approve it (SHA-256 $(_neovim_sha256 "$root/versions/v0.2.0/bin/nvim"))" "$said"
-_assert_eq 'in one line' 1 "$(wc -l <<<"$said" | tr -d ' ')"
-_assert_eq "and Homebrew's goes on" 'homebrew NVIM v0.1.5' \
-  "$(readlink "$root/versions/current") $("$root/versions/current/bin/nvim")"
-_assert_eq 'also where other tools look for it' 'NVIM v0.1.5' "$("$root/neovim/bin/nvim")"
-: >"$HOME/refusal"
-_mac >/dev/null
-_assert_eq 'without an answer of Santa, nothing new starts' homebrew "$(readlink "$root/versions/current")"
-echo 'Blocked (Unknown, Lockdown mode)' >"$HOME/refusal"
+_assert_eq 'a later one takes its place, as neither may start' \
+  "$(_waits v0.2.0 'start nvim to be asked')"$'\nv0.2.0' "$(_told)"
 echo v0.2.0 >"$HOME/approved"
-_assert_eq 'an approved one says nothing' '' "$(_mac open)"
-_assert_eq 'and waits for the last editor' 'homebrew v0.2.0' \
-  "$(readlink "$root/versions/current") $(readlink "$root/versions/next")"
-_mac
-_assert_eq 'then it starts' v0.2.0 "$(readlink "$root/versions/current")"
-: >"$HOME/approved"
+_assert_eq 'an approved one says nothing' v0.2.0 "$(_told)"
 _install v0.3.0
-said=$(_mac)
-_assert_eq 'the next one is refused again, and the one before it goes on' v0.2.0 \
-  "$(readlink "$root/versions/current")"
-_assert_eq 'it stays, so that no update downloads it again' 'current homebrew previous v0.2.0 v0.3.0 ' \
-  "$(_versions)"
+_assert_eq 'the next one is refused, and the one before it goes on' \
+  "$(_waits v0.3.0 'until then, v0.2.0 stays in use')"$'\nv0.2.0' "$(_told)"
+_assert_contains 'it stays, so that no update downloads it again' v0.3.0 "$(_versions)"
+echo v0.2.0 >"$HOME/.config/nvim/keep-version"
+_assert_eq 'whoever stays on another version is not asked for an approval' v0.2.0 "$(_told)"
+rm "$HOME/.config/nvim/keep-version"
+: >"$HOME/refusal"
+_assert_eq 'without an answer of Santa, nothing is asked for and nothing changes' v0.2.0 \
+  "$(_told | grep -v 'does not say')"
+echo 'Blocked (Unknown, Lockdown mode)' >"$HOME/refusal"
+printf 'v0.2.0\nv0.3.0\n' >"$HOME/approved"
+_assert_eq 'after the approval it waits for the last editor' 'v0.2.0 v0.3.0' \
+  "$(_told open) $(readlink "$root/versions/next")"
+_assert_eq 'then it starts' v0.3.0 "$(_told)"
+_install v0.4.0
+echo v0.3.0 >"$HOME/silent"
+_assert_eq 'without an answer about the one in use, a refused one does not replace it' v0.3.0 \
+  "$(_told | grep -v 'does not say')"
+rm "$HOME/silent"
+echo v0.2.0 >"$HOME/approved"
+echo v0.2.0 >"$HOME/silent"
+_assert_contains 'without an answer about the one before, nothing changes yet' $'\nv0.3.0' "$(_told)"
+_assert_contains 'and it stays' v0.2.0 "$(_versions)"
+rm "$HOME/silent"
+_assert_eq 'when the one in use is refused as well, the one before it goes on' \
+  "$(_waits v0.4.0 'until then, v0.2.0 stays in use')"$'\nv0.2.0' "$(_told)"
+_assert_eq 'also after the next update' \
+  "$(_waits v0.4.0 'until then, v0.2.0 stays in use')"$'\nv0.2.0' "$(_told)"
 printf 'v0.3.0\nv0.4.0\n' >"$HOME/approved"
 _mac
-_install v0.4.0
-_mac
-_assert_eq "Homebrew's stays as a way back" 'current homebrew previous v0.3.0 v0.4.0 ' "$(_versions)"
 _install v0.5.0
 echo v0.5.0 >"$HOME/.config/nvim/keep-version"
 echo 'return {}' >"$HOME/.config/nvim/init.lua"
 : >"$warnings"
 _mac merge >/dev/null
-_assert_contains 'a refused version in keep-version is named' 'Santa does not allow v0.5.0 to start' "$(cat "$warnings")"
+_assert_eq 'a refused version in keep-version is named' "$(_waits v0.5.0 'start nvim to be asked')" "$(cat "$warnings")"
 _assert_not_contains 'and no update starts it' started "$(cat "$warnings")"
 rm "$HOME/.config/nvim/keep-version"
 echo v0.4.0 >"$HOME/approved"
@@ -506,15 +525,39 @@ echo 'v0.4.0 neovim/neovim v0.4.0' >"$HOME/.config/shdeps/hooks.d/neovim/neovim-
 _mac merge >/dev/null
 _assert_eq 'an approved one updates its plugins' started "$(sort -u "$warnings")"
 : >"$HOME/approved"
-for refusal in 'Blocked (Unknown, Lockdown mode)' ''; do
-  echo "$refusal" >"$HOME/refusal"
-  : >"$warnings"
-  _mac merge >/dev/null
-  _assert_contains "the version in use is named, too: ${refusal:-no answer}" \
-    'Santa does not allow v0.4.0 to start' "$(cat "$warnings")"
-  _assert_not_contains 'and is not started' started "$(cat "$warnings")"
-  _assert_eq 'and it stays' v0.4.0 "$(readlink "$root/versions/current")"
-done
+: >"$warnings"
+_mac merge >/dev/null
+_assert_eq 'the version in use is named, too, and is not started' \
+  "$(_waits v0.4.0 'start nvim to be asked')" "$(cat "$warnings")"
+: >"$warnings"
+_mac merge-open >/dev/null
+_assert_eq 'also while an editor is open' \
+  "$(_waits v0.4.0 'start nvim to be asked')" "$(cat "$warnings")"
+: >"$HOME/refusal"
+: >"$warnings"
+_assert_contains 'without an answer it is not started either' 'does not say whether v0.4.0 may start' "$(_mac merge)"
+_assert_eq 'which is no reason for a warning' '' "$(cat "$warnings")"
+_assert_eq 'and it stays' v0.4.0 "$(readlink "$root/versions/current")"
+
+# A Mac from before there were folders, with a link to a Neovim of the system.
+_now() { { "$root/versions/current/bin/nvim" 2>/dev/null || "$root/neovim/bin/nvim"; } | sed -n 1p; }
+rm -r "$root/versions"
+rm "$root/neovim"
+mkdir -p "$HOME/system" "$root/neovim/bin"
+printf '#!/bin/sh\necho "NVIM v0.0.9"\n' >"$HOME/system/nvim"
+chmod +x "$HOME/system/nvim"
+ln -s "$HOME/system/nvim" "$root/neovim/bin/nvim"
+_install v0.4.0
+echo 'Blocked (Unknown, Lockdown mode)' >"$HOME/refusal"
+echo v0.0.9 >"$HOME/approved"
+_assert_eq 'the user is told about the first one of ours' \
+  "$(_waits v0.4.0 'until then, the one before stays in use')" "$(_told)"
+_assert_eq 'and one of the system goes on' 'NVIM v0.0.9' "$(_now)"
+echo v0.4.0 >>"$HOME/approved"
+_mac open
+_assert_eq 'and while an editor is open' 'NVIM v0.0.9' "$(_now)"
+_mac
+_assert_eq 'then ours takes over' 'NVIM v0.4.0' "$(_now)"
 
 _idle_mac() (
   OSTYPE=darwin25
