@@ -1196,4 +1196,35 @@ result=$(_nvim_lua '
 expected="$(printf 'rename\ndefinition\nreferences')"
 _assert_eq "lsp aliases: VSCode keys fall back to builtin lsp actions" "$expected" "$result"
 
+result=$(_nvim_vscode_keys '
+  local function case(lines, keys)
+    vim.cmd("new")
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, lines)
+    vim.api.nvim_win_set_cursor(0, { 2, 0 })
+    vim.api.nvim_feedkeys(vim.keycode(keys), "xt", false)
+    return table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "")
+  end
+  local abcd = { "a", "b", "c", "d" }
+  -- The commands of the mappings are on the lines before.
+  print("\n" .. table.concat({
+    case(abcd, "x<C-z>"), case(abcd, "x<C-z><C-y>"),
+    case(abcd, "<M-Up>"), case(abcd, "<M-Down>"), case(abcd, "Vj<M-Up>"), case(abcd, "Vj<M-Down>"),
+    case(abcd, "<M-S-Up>"), case(abcd, "<M-S-Down>"),
+  }, " "))
+')
+_assert_eq "lines: undo, redo, move, and duplicate" "abcd acd bacd acbd bcad adbc abbcd abbcd" "$(tail -1 <<<"$result")"
+
+result=$(_nvim_vscode_keys '
+  local function case(mode, ...)
+    vim.cmd("new")
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { "abc" })
+    vim.api.nvim_win_set_cursor(0, { 1, 1 })
+    if mode == "v" then vim.cmd("normal! v") end
+    for _, part in ipairs({ ... }) do vim.paste(part[1], part[2]) end
+    return vim.api.nvim_get_current_line()
+  end
+  print(case("n", { { "XY" }, -1 }), case("n", { { "X" }, 1 }, { { "Y" }, 2 }, { { "Z" }, 3 }))
+')
+_assert_eq "paste: a terminal paste goes before the cursor, a long one arrives whole" "aXYbc aXYZbc" "$(tr '\t' ' ' <<<"$result")"
+
 _test_summary
