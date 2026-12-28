@@ -104,6 +104,14 @@ for command_root in "${system_roots[@]}"; do
     break
   fi
 done
+# Suites start through setpriv, so that no test can become root. Linux only: a
+# system without it runs them as before.
+for command_root in "${system_roots[@]}"; do
+  if [[ -x $command_root/setpriv && ! -d $command_root/setpriv ]]; then
+    ln -s "$command_root/setpriv" "$controlled_bin/setpriv"
+    break
+  fi
+done
 # The doctor's startup probe bounds Neovim with timeout or gtimeout. Expose
 # whichever the platform ships so the doctor suite exercises the real
 # deadline; it substitutes a pass-through shim where neither exists.
