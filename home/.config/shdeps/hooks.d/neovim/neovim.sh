@@ -78,6 +78,17 @@ _neovim_termux_bin() {
   printf '%s\n' "$bin"
 }
 
+# When the user runs this update in a terminal, let Santa show its window for the version
+# that waits for its approval. A status query opens none, so it need not ask.
+_neovim_open_window() {
+  [[ "$OSTYPE" == darwin* && -n "${SHDEPS_UPDATE_TXN_ID:-}" ]] && _neovim_pin || return 0
+  _neovim_waiting "$NEOVIM_VERSIONS" "$NEOVIM_PIN"
+  [[ -n "$REPLY" ]] && _neovim_santa || return 0
+  # shellcheck disable=SC2034 # _santa_open_window starts it.
+  _SANTA_REFUSED=$NEOVIM_VERSIONS/$REPLY/bin/nvim
+  _santa_open_window neovim || :
+}
+
 # Say why the pinned build was not installed: $1. With $2, the file itself is the
 # reason, and the next updates, one every half hour, do not download it again soon.
 _neovim_give_up() {
@@ -158,9 +169,13 @@ exists() {
   _neovim_pin || return 1
   _neovim_runs "$NEOVIM_VERSIONS/$NEOVIM_PIN/bin/nvim" "$NEOVIM_PIN" || rc=$?
   # One that waits for its approval is here. Another download would not change that.
-  ((rc == 1)) || return 0
-  # Whoever filled the folder left Neovim out, so the version that is here stays.
-  _neovim_folder_file && [[ ! -e "$REPLY" ]] && _neovim_started
+  if ((rc == 1)); then
+    # Whoever filled the folder left Neovim out, so the version that is here stays.
+    # `install` opens the window for what it finds.
+    _neovim_folder_file && [[ ! -e "$REPLY" ]] && _neovim_started || return
+  fi
+  # Santa needs 0.3 seconds for an answer, and mostly this one is known.
+  ((rc == 0)) && [[ ! -s "$HOME/.config/nvim/keep-version" ]] || _neovim_open_window
 }
 
 version() {
@@ -182,10 +197,11 @@ version() {
 }
 
 install() {
-  local target termux_bin
+  local target termux_bin rc=0
   if ! shdeps_platform_match android; then
-    _neovim_install_pinned
-    return
+    _neovim_install_pinned || rc=$?
+    _neovim_open_window
+    return "$rc"
   fi
   # Termux only.
   target=$(_neovim_real_bin)

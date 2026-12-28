@@ -433,6 +433,8 @@ version=$("$4" ask-nothing | sed 's/NVIM //')
 grep -qx "$version" "${0%/*}/../approved" && echo 'Allowed by rule' || cat "${0%/*}/../refusal"
 EOF
 chmod +x "$HOME/tools/santactl"
+mkdir -p "$HOME/.local/lib/dotfiles"
+cp "${BASH_SOURCE[0]%/*}/nvim/fake-santa.sh" "$HOME/.local/lib/dotfiles/santa.sh"
 _mac() {
   (
     set -euo pipefail
@@ -472,22 +474,38 @@ _told() {
   readlink "$root/versions/current"
 }
 _waits() {
-  printf '%s waits until you approve it in Santa (SHA-256 %s); %s' "$1" \
-    "$(_neovim_sha256 "$root/versions/$1/bin/nvim")" "$2"
+  printf '%s waits: %s (SHA-256 %s)%s' "$1" "${3:-run dot update in a terminal}" \
+    "$(_neovim_sha256 "$root/versions/$1/bin/nvim")" "${2:+; $2}"
 }
 _install v0.1.0
 _assert_eq 'the first one is current also without an approval, so that Santa asks' \
-  "$(_waits v0.1.0 'start nvim to be asked')"$'\nv0.1.0' "$(_told)"
+  "$(_waits v0.1.0)"$'\nv0.1.0' "$(_told)"
 _assert_eq 'every update says so, also with an editor open' \
-  "$(_waits v0.1.0 'start nvim to be asked')"$'\nv0.1.0' "$(_told open)"
+  "$(_waits v0.1.0)"$'\nv0.1.0' "$(_told open)"
+command mv "$HOME/.local/lib/dotfiles/santa.sh" "$HOME/santa.sh"
+_assert_eq 'with an older base repository, the user starts it to be asked' \
+  "$(_waits v0.1.0 '' 'start nvim to be asked')"$'\nv0.1.0' "$(_told)"
+command mv "$HOME/santa.sh" "$HOME/.local/lib/dotfiles/santa.sh"
 _install v0.2.0
 _assert_eq 'a later one takes its place, as neither may start' \
-  "$(_waits v0.2.0 'start nvim to be asked')"$'\nv0.2.0' "$(_told)"
+  "$(_waits v0.2.0)"$'\nv0.2.0' "$(_told)"
 echo v0.2.0 >"$HOME/approved"
 _assert_eq 'an approved one says nothing' v0.2.0 "$(_told)"
 _install v0.3.0
 _assert_eq 'the next one is refused, and the one before it goes on' \
   "$(_waits v0.3.0 'until then, v0.2.0 stays in use')"$'\nv0.2.0' "$(_told)"
+touch "$HOME/window-neovim"
+_assert_eq 'when this update opened the window of Santa, the user is told to approve it there' \
+  "$(_waits v0.3.0 'until then, v0.2.0 stays in use' 'approve it in the window')"$'\nv0.2.0' "$(_told)"
+_assert_eq 'and the next one looks anew' \
+  "$(_waits v0.3.0 'until then, v0.2.0 stays in use')"$'\nv0.2.0' "$(_told)"
+for base in '' '_SANTA_REFUSED='; do
+  command mv "$HOME/.local/lib/dotfiles/santa.sh" "$HOME/santa.sh"
+  [[ -z "$base" ]] || echo "$base" >"$HOME/.local/lib/dotfiles/santa.sh"
+  _assert_eq "an older base repository has no words for it: ${base:-no file}" \
+    "$(_waits v0.3.0 'until then, v0.2.0 stays in use' 'approve it in Santa')"$'\nv0.2.0' "$(_told 2>&1)"
+  command mv -f "$HOME/santa.sh" "$HOME/.local/lib/dotfiles/santa.sh"
+done
 _assert_contains 'it stays, so that no update downloads it again' v0.3.0 "$(_versions)"
 echo v0.2.0 >"$HOME/.config/nvim/keep-version"
 _assert_eq 'whoever stays on another version is not asked for an approval' v0.2.0 "$(_told)"
@@ -502,9 +520,30 @@ _assert_eq 'after the approval it waits for the last editor' 'v0.2.0 v0.3.0' \
 _assert_eq 'then it starts' v0.3.0 "$(_told)"
 _install v0.4.0
 echo v0.3.0 >"$HOME/silent"
-_assert_eq 'without an answer about the one in use, a refused one does not replace it' v0.3.0 \
-  "$(_told | grep -v 'does not say')"
+_assert_eq 'without an answer about the one in use, a refused one does not replace it' \
+  "$(_waits v0.4.0 'until then, v0.3.0 stays in use')"$'\nv0.3.0' "$(_told | grep -v 'does not say')"
 rm "$HOME/silent"
+# Nothing shows that v0.4.0 can take the place of the refused v0.3.0.
+: >"$HOME/approved"
+echo v0.4.0 >"$HOME/silent"
+_assert_eq 'without an answer about the new one, a refused one in use is named' \
+  "$(_waits v0.3.0)"$'\nv0.3.0' "$(_told open)"
+rm "$HOME/silent"
+echo v0.4.0 >"$HOME/approved"
+command mv "$root/versions/v0.4.0/bin/nvim" "$HOME/nvim"
+# shellcheck disable=SC2016 # The program expands it.
+printf '#!/bin/sh\n[ "$1" = ask-nothing ] || exit 1\necho NVIM v0.4.0\n' >"$root/versions/v0.4.0/bin/nvim"
+chmod +x "$root/versions/v0.4.0/bin/nvim"
+_assert_eq 'also when the new one is allowed and does not start' "$(_waits v0.3.0)"$'\nv0.3.0' "$(_told open)"
+command mv -f "$HOME/nvim" "$root/versions/v0.4.0/bin/nvim"
+echo v9.9.9 >"$HOME/.config/nvim/keep-version"
+_assert_contains 'a refused one that is replaced soon is no reason for an approval' \
+  'refuses v0.3.0; v0.4.0 starts after an update' "$(_told open)"
+_assert_eq 'so there is no warning' '' "$(cat "$warnings")"
+rm "$HOME/.config/nvim/keep-version"
+: >"$HOME/approved"
+_assert_eq 'with an editor open and both refused, the new one is named, as only that one is needed' \
+  "$(_waits v0.4.0)"$'\nv0.3.0' "$(_told open)"
 echo v0.2.0 >"$HOME/approved"
 echo v0.2.0 >"$HOME/silent"
 _assert_contains 'without an answer about the one before, nothing changes yet' $'\nv0.3.0' "$(_told)"
@@ -521,7 +560,7 @@ echo v0.5.0 >"$HOME/.config/nvim/keep-version"
 echo 'return {}' >"$HOME/.config/nvim/init.lua"
 : >"$warnings"
 _mac merge >/dev/null
-_assert_eq 'a refused version in keep-version is named' "$(_waits v0.5.0 'start nvim to be asked')" "$(cat "$warnings")"
+_assert_eq 'a refused version in keep-version is named' "$(_waits v0.5.0)" "$(cat "$warnings")"
 _assert_not_contains 'and no update starts it' started "$(cat "$warnings")"
 rm "$HOME/.config/nvim/keep-version"
 echo v0.4.0 >"$HOME/approved"
@@ -533,11 +572,11 @@ _assert_eq 'an approved one updates its plugins' started "$(sort -u "$warnings")
 : >"$warnings"
 _mac merge >/dev/null
 _assert_eq 'the version in use is named, too, and is not started' \
-  "$(_waits v0.4.0 'start nvim to be asked')" "$(cat "$warnings")"
+  "$(_waits v0.4.0)" "$(cat "$warnings")"
 : >"$warnings"
 _mac merge-open >/dev/null
 _assert_eq 'also while an editor is open' \
-  "$(_waits v0.4.0 'start nvim to be asked')" "$(cat "$warnings")"
+  "$(_waits v0.4.0)" "$(cat "$warnings")"
 : >"$HOME/refusal"
 : >"$warnings"
 _assert_contains 'without an answer it is not started either' 'does not say whether v0.4.0 may start' "$(_mac merge)"
