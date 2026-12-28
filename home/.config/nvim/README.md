@@ -24,10 +24,15 @@ dev-overlay policy.
 
 `lua/config/keymaps.lua` loads the editor-owned VSCode-style domain
 (`lua/config/keymaps/vscode/`): Shift-arrow selection, Ctrl-C/X/V clipboard,
-Ctrl-F find, and F2/F12 LSP aliases. While typing, Up and Down go by screen
-row in wrapped lines, Home goes to the first text and then to the line start,
-and Ctrl-Backspace and Ctrl-Delete take a word. Higher overlays add their own mappings
-through the extension points above; the dev overlay's Lazygit mapping is one.
+Ctrl-F find, and F2/F12 LSP aliases:
+
+- Ctrl-F finds the typed text as it is; `/` stays a pattern.
+- While typing, Up and Down go by screen row in wrapped lines, Home goes to the
+  first text and then to the line start, and Ctrl-Backspace and Ctrl-Delete
+  take a word.
+
+Higher overlays add their own mappings through the extension points above; the
+dev overlay's Lazygit mapping is one.
 
 Termnav owns Ctrl-h/j/k/l pane selection, Ctrl-backslash previous-pane
 selection, Ctrl-Tab switching, Alt-Shift-bracket tab movement, and
