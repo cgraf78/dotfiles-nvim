@@ -9,6 +9,12 @@ function M.setup()
   -- through nvim-workspace so local and remote sessions share the same
   -- definition/root policy.
   vim.keymap.set("n", "<C-LeftMouse>", follow_item, { desc = "Follow Item" })
+  vim.keymap.set(
+    { "i", "x", "s" },
+    "<C-LeftMouse>",
+    "<C-\\><C-n><C-LeftMouse>",
+    { remap = true, desc = "Follow Item" }
+  )
 end
 
 return M

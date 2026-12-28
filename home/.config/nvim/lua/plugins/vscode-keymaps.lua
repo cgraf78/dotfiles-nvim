@@ -49,6 +49,25 @@ return {
     },
   },
 
+  -- Without a popup to scroll, Ctrl-B goes a page up while typing, too. It would insert a
+  -- character that one cannot see.
+  {
+    "folke/noice.nvim",
+    optional = true,
+    keys = function(_, keys)
+      for _, key in ipairs(keys) do
+        if key[1]:lower() == "<c-b>" then
+          local scroll = key[2]
+          key[2] = function()
+            local rest = scroll()
+            return rest and vim.fn.mode() == "i" and "<PageUp>" or rest
+          end
+        end
+      end
+      return keys
+    end,
+  },
+
   -- Ctrl-Y is redo in Insert mode, too. blink.cmp maps its keys in each buffer, which
   -- would win. Enter and Tab accept a completion. Ctrl-P opens a picker while no menu is
   -- open: plugins/workspace.lua.

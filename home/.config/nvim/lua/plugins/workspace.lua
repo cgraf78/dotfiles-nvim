@@ -101,6 +101,13 @@ return {
         desc = "Explorer NeoTree (Workspace Root)",
       },
       { "<C-S-e>", workspace_explorer, desc = "Explorer NeoTree (Workspace Root)" },
+      {
+        "<C-S-e>",
+        "<C-\\><C-n><C-S-e>",
+        mode = { "i", "x", "s" },
+        remap = true,
+        desc = "Explorer NeoTree (Workspace Root)",
+      },
     },
     opts = function()
       local paths = require("nvim_workspace.neo_tree")

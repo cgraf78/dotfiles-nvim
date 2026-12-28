@@ -229,6 +229,16 @@ function M.put_with_history()
   end)
 end
 
+--- Paste the clipboard while typing, in the way of the terminal.
+function M.put_while_typing()
+  local register = vim.o.clipboard:find("unnamedplus", 1, true) and "+" or '"'
+  local lines = vim.fn.getreg(register, 1, true)
+  if vim.fn.getregtype(register) == "V" then
+    lines[#lines + 1] = ""
+  end
+  vim.paste(lines, -1)
+end
+
 function M.setup()
   -- WezTerm intercepts Ctrl-V and sends bracketed paste, which nvim's default
   -- handler inserts AFTER the cursor. Override to insert BEFORE.

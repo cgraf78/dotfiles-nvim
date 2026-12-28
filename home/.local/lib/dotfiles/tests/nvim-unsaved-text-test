@@ -199,6 +199,14 @@ function Editor:quit(command)
   self:gone()
 end
 
+-- An editor drops the copy that it has put back only once it has one of its own.
+function M.copies_become(count)
+  wait(count .. " copies", function()
+    return #M.copies() == count
+  end)
+  return count
+end
+
 function M.no_copies()
   wait("removal of " .. table.concat(M.copies(), " "), function()
     return #M.copies() == 0
@@ -254,9 +262,11 @@ _case "redo after that keeps it again" "Xone|two+" "
 
 _case "the text that came back survives the next death, too" "XYone|two+ 1" "
   t.edit('a.txt'):type('iX'):kill()
-  t.edit('a.txt'):type('aY'):kill()
-  local e = t.edit('a.txt')
-  return e:text() .. ' ' .. #t.copies()"
+  local e = t.edit('a.txt'):type('aY')
+  t.copies_become(1)
+  e:kill()
+  e = t.edit('a.txt')
+  return e:text() .. ' ' .. t.copies_become(1)"
 
 for command in 'write' 'edit!' 'bdelete!' 'saveas! other.txt'; do
   _case ":$command drops the copy" none "
@@ -338,7 +348,7 @@ _case "of two dead editors, the later text comes back, and the other stays" "one
   first:kill()
   second:kill()
   local e = t.edit('a.txt')
-  return e:text() .. ' ' .. e:said():match('There is other') .. ' ' .. #t.copies()"
+  return e:text() .. ' ' .. e:said():match('There is other') .. ' ' .. t.copies_become(2)"
 
 _case ":UnsavedText! drops only the text it has shown" "1 Xone|two" "
   local first, second = t.edit('a.txt'), t.edit('a.txt')
@@ -381,7 +391,7 @@ _case "a place that was asked for stays" "2 1" "
   e:type('GoX'):kill()
   t.edit('a.txt', '+1'):kill()
   local asked = t.edit('a.txt', '+2'):lua('return vim.fn.line(\".\")')
-  return asked .. ' ' .. #t.copies()"
+  return asked .. ' ' .. t.copies_become(1)"
 
 _case "text that is typed after the file was loaded again is kept" "XYnew+ YZone|two+" "
   local e = t.edit('a.txt')
@@ -506,6 +516,7 @@ _case ":saveas takes the unsaved text along" "XYone|two+" "
 _case "after a save, the saved file is what the next text belongs to" "XYone|two+" "
   local e = t.edit('a.txt'):type('iX')
   e:lua('vim.cmd(\"write\")')
+  t.no_copies()
   e:type('aY')
   e:kill()
   return t.edit('a.txt'):text()"
@@ -603,9 +614,13 @@ _case "old copies and halves go" "1" "
     local time = os.time() - days * 24 * 60 * 60
     vim.uv.fs_utime(dir .. '/' .. name, time, time)
   end
-  t.edit('a.txt'):lua('vim.wait(100)')
-  local names = {}
-  for name in vim.fs.dir(dir) do names[#names + 1] = name end
+  local e = t.edit('a.txt')
+  local names
+  vim.wait(5000, function()
+    names = {}
+    for name in vim.fs.dir(dir) do names[#names + 1] = name end
+    return #names < 2
+  end, 5)
   return #names .. (names[1] == 'fresh' and '' or ' wrong')"
 
 # No copy, by name. The last ones are ordinary files with similar names.

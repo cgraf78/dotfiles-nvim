@@ -8,17 +8,55 @@ function M.select(rhs)
   return rhs .. "<C-g>"
 end
 
--- A selection that begins while typing. `<C-\><C-o>` leaves the cursor where it is, and
--- Neovim itself goes back to Insert mode when the selection ends, also after a mapping
--- that does more. A motion that fails, as at the start of the file, drops the keys after
--- it, so Select mode comes first.
-function M.typing(motion)
-  return "<C-\\><C-o>v<C-g>" .. motion
+-- Move the end of a selection, by a key such as "<Down>". Where the cursor cannot go further in
+-- its line, the line break is next, and from the last line the rest of it. With a count, and
+-- for whole lines and blocks, it is the plain key.
+function M.extend(key)
+  local line, col = vim.fn.line("."), vim.fn.col(".")
+  if vim.v.count > 0 or not vim.fn.mode():match("^[vs]$") then
+    key = vim.v.count1 .. key
+  elseif key == "<Left>" and col == 1 and line > 1 then
+    key = "<Up><End>"
+  elseif key == "<Right>" and col == vim.fn.col("$") and line < vim.fn.line("$") then
+    key = "<Down><Home>"
+  elseif key == "<Up>" and line == 1 then
+    key = "<Home>"
+  elseif key == "<Down>" and line == vim.fn.line("$") then
+    key = "<End>"
+  end
+  vim.cmd("silent! normal! " .. vim.keycode(key))
 end
 
--- The same with a Normal-mode command, which Select mode would take as text.
-function M.typing_by_command(motion)
-  return "<C-\\><C-o>v<Cmd>silent! normal! " .. motion .. "<CR><C-g>"
+-- End a selection of nothing. The next letter would replace the character at the cursor, or be
+-- a command.
+function M.drop_empty()
+  local anchor, cursor = vim.fn.getpos("v"), vim.fn.getpos(".")
+  if vim.fn.mode():match("[vs]") and anchor[2] == cursor[2] and anchor[3] == cursor[3] then
+    vim.cmd("normal! \27")
+  end
+end
+
+local function extend(key)
+  return "<Cmd>lua require('config.keymaps.vscode.selection').extend('"
+    .. key:gsub("<", "<lt>")
+    .. "')<CR>"
+end
+
+M.extend_keys = extend
+
+local drop_empty = "<Cmd>lua require('config.keymaps.vscode.selection').drop_empty()<CR>"
+
+-- A selection that begins in Normal mode. A motion that fails, as at the start of the file,
+-- would drop the keys after it, so it is no key itself.
+function M.from_normal(key)
+  return "v" .. extend(key) .. "<C-g>" .. drop_empty
+end
+
+-- A selection that begins while typing. `<C-\><C-o>` leaves the cursor where it is, and
+-- Neovim itself goes back to Insert mode when the selection ends, also after a mapping
+-- that does more.
+function M.typing(key)
+  return "<C-\\><C-o>" .. M.from_normal(key)
 end
 
 -- Whether Neovim goes back to Insert mode when the selection ends. It shows that only in
@@ -170,6 +208,18 @@ function M.indent(command)
   return ("<Cmd>lua require('config.keymaps.vscode.selection').shift('%s')<CR>"):format(
     command == "<" and "<lt>" or command
   )
+end
+
+--- The mapping of the mouse menu. In Select mode, a command of the menu would replace the text.
+--- When it closes without a choice, Select mode goes on.
+function M.open_menu()
+  -- The menu waits for its keys itself, so this runs only after it has closed.
+  vim.schedule(function()
+    if vim.fn.mode():match("[vV\22]") then
+      vim.cmd("normal! \7")
+    end
+  end)
+  return "<C-g><RightMouse>"
 end
 
 -- End a selection at one of its sides, as moving without Shift does in VS Code. Left and

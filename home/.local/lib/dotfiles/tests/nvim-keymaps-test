@@ -109,7 +109,12 @@ result=$(_nvim_vscode_keys '
     end
   end
 ')
-expected="$(printf '<C-/>:n:gcc:true\n<C-/>:x:gc:true\n<C-/>:i:<lt>Esc>gcca:true\n<C-_>:n:gcc:true\n<C-_>:x:gc:true\n<C-_>:i:<lt>Esc>gcca:true')"
+comment="<lt>Cmd>lua<Space>require('config.keymaps.vscode.lines').toggle_comment()<lt>CR>"
+expected=$(
+  for key in '<C-/>' '<C-_>'; do
+    printf '%s\n' "$key:n:$comment:false" "$key:x:gc:true" "$key:i:<lt>C-g>u$comment<lt>C-g>u:false"
+  done
+)
 _assert_eq "comments: Ctrl+/ and its legacy Ctrl-_ terminal encoding share mappings" \
   "$expected" "$result"
 
@@ -852,7 +857,7 @@ result=$(_nvim_vscode_keys '
   print("\n" .. table.concat(after, " "))
 ')
 _assert_eq "move: a line break that was selected still is" \
-  'a|c|d|e a|c|d|e a|c|d|b|e a|b|c|e|d a|b|c|d|e a|c|b|d|e' "$(tail -1 <<<"$result")"
+  'a|c|d|e a|c|d|e a|c|d|b|e a|b|c|e|d a|b|c|d|e a|c|d|b|e' "$(tail -1 <<<"$result")"
 
 # There is no line break to select at the end of the file, and a closed fold after it would
 # be selected, and cut, as a whole.
@@ -979,7 +984,7 @@ result=$(_nvim_lua '
       return lua("return vim.fn.mode()"):find(mode) ~= nil
     end)
   end
-  local function begin(line, col, keys)
+  local function begin(line, col, keys, mode)
     input("<Esc><Esc>", "n")
     lua([[
       vim.api.nvim_buf_set_lines(0, 0, -1, false, { "ab cd ef", "gh ij", "kl" })
@@ -988,7 +993,7 @@ result=$(_nvim_lua '
       vim.fn.setreg("\"", "P")
     ]], line, col - 1)
     input("i", "i")
-    input(keys, "[sSV]")
+    input(keys, mode or "[sSV]")
   end
   local after = {}
   local function finish()
@@ -998,8 +1003,8 @@ result=$(_nvim_lua '
     end)
     after[#after + 1] = text():gsub(" ", "_")
   end
-  local function press(line, col, keys, last)
-    begin(line, col, keys)
+  local function press(line, col, keys, last, mode)
+    begin(line, col, keys, mode)
     if last then
       input(last, "[isS]")
     end
@@ -1020,9 +1025,10 @@ result=$(_nvim_lua '
     press(2, 2, "<S-Right><S-Right>", "<" .. key .. ">")
   end
   group("borders")
-  press(1, 1, "<S-Left>")
-  press(1, 1, "<C-S-Left>")
-  press(1, 1, "<S-Up>")
+  -- Without anything to select, there is no selection.
+  press(1, 1, "<S-Left>", nil, "i")
+  press(1, 1, "<C-S-Left>", nil, "i")
+  press(1, 1, "<S-Up>", nil, "i")
   press(3, 1, "<S-Down>")
   press(1, 2, "<S-Right>", "<M-Up>")
   press(3, 2, "<S-Right>", "<M-Down>")
@@ -1097,7 +1103,7 @@ ends ab_cd_ef|gZh_ij|kl ab_cd_ef|gh_Zij|kl aZb_cd_ef|gh_ij|kl ab_cd_ef|gh_ij|klZ
  ab_cd_ef|Zgh_ij|kl ab_cd_ef|gh_ijZ|kl ab_cd_ef|Zgh_ij|kl ab_cd_ef|gh_ij|Zkl\
  ab_cd_ef|gh_Zij|kl ab_cd_ef|gh_Zij|kl ab_cd_ef|gZij|kl ab_cd_ef|gZij|kl ab_cd_ef|gZij|kl\
  ab_cd_ef|gPZij|kl
-borders Zb_cd_ef|gh_ij|kl Zb_cd_ef|gh_ij|kl Zb_cd_ef|gh_ij|kl ab_cd_ef|gh_ij|Zl\
+borders Zab_cd_ef|gh_ij|kl Zab_cd_ef|gh_ij|kl Zab_cd_ef|gh_ij|kl ab_cd_ef|gh_ij|Z\
  aZ_cd_ef|gh_ij|kl ab_cd_ef|gh_ij|kZ
 lines gh_ij|aZ_cd_ef|kl aZ_cd_ef|ab_cd_ef|gh_ij|kl ${tab}aZ_cd_ef|gh_ij|kl aZ_cd_ef|gh_ij|kl\
  Z ab_cd_ef|gh_ij|Zkl>\"ab cd ef\ngh ij\nkl\n\" ab_cd_ef|gh_Zj|kl s1
@@ -1314,6 +1320,105 @@ result=$(_nvim_vscode_keys '
 _assert_eq "typing: F8 goes to the next problem" \
   "ab|cdef|gZh aZb|cdef|gh aZb|cdef|gh aZb|cdef|gh ab|cdef|g ab|cdef|g" \
   "$(tail -1 <<<"$result")"
+
+# A key does the same from Normal mode as while typing: the text, and the place, which the Z
+# shows. Lines and keys: `|` is a line break, and `^` the cursor.
+result=$(_nvim_vscode_keys '
+  vim.o.shiftwidth, vim.o.expandtab, vim.o.cindent = 2, true, true
+  vim.bo.commentstring = "# %s"
+  local after = {}
+  local function press(text, keys, lines)
+    vim.api.nvim_feedkeys(vim.keycode("<Esc><Esc>"), "xt", false)
+    local before = text:sub(1, text:find("^", 1, true) - 1)
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, vim.split((text:gsub("%^", "")), "|"))
+    local _, row = before:gsub("|", "")
+    vim.api.nvim_win_set_cursor(0, { row + 1, #before:match("[^|]*$") })
+    vim.fn.setreg("\"", "KEPT", lines or "v")
+    vim.api.nvim_feedkeys(vim.keycode(keys), "xt", false)
+    local got = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "|"):gsub(" ", "_")
+    after[#after + 1] = got .. (vim.fn.getreg("\"") == "KEPT" and "" or "!copied")
+  end
+  local function both(text, ...)
+    for _, keys in ipairs({ ... }) do
+      press(text, keys .. "iZ")
+      press(text, "i" .. keys .. "Z")
+    end
+    after[#after] = after[#after] .. "\n"
+  end
+  both("a {|b^c;|d", "<M-Up>", "<M-k>")
+  both("a {|b^c;|d", "<M-Down>", "<M-j>")
+  both("a|b^c", "<M-Down>", "<M-j>")
+  both("a^b|c", "<M-Up>", "<M-k>")
+  both("  b^c|d", "<C-/>", "<C-_>", "<C-/><C-/>")
+  both(" ^ bc|d", "<C-/>")
+  both("a|b^c", "<C-Home>")
+  both("a^b cd|e", "<Del>", "<C-Del>")
+  press("a^b", "i<C-v><C-v>Z")
+  press("a^b|c|d|e", "2<M-j>iZ")
+  press("a|b|c|d^e", "2<M-k>iZ")
+  press("  b^c|d", "gcciZ")
+  press("a^b|c|d", "2gccj.")
+  press("  ab^c", "i<S-Tab>Z")
+  press("ab^c", "i<S-Tab>Z")
+  after[#after] = after[#after] .. "\n"
+  -- From Normal mode, a letter replaces what Shift has selected, also a line break, and is a
+  -- command when there was nothing to select.
+  for _, text in ipairs({ "^ab||cd", "ab|^|cd", "ab||c^d" }) do
+    for _, key in ipairs({ "Left", "Right", "Up", "Down" }) do
+      press(text, "<S-" .. key .. ">x")
+    end
+  end
+  after[#after] = after[#after] .. "\n"
+  press("ab|c^d|ef", "<S-Right><C-Home>iZ")
+  press("ab|c^d|ef", "i<S-Right><C-Home>Z")
+  press("ab|c^d|ef", "<S-Right><C-End>iZ")
+  press("ab|c^d|ef", "v<C-Home>x")
+  press("ab|c^d|ef", "V<C-End>x")
+  after[#after] = after[#after] .. "\n"
+  -- A count, whole lines and blocks: the plain keys.
+  press("^abcdef|x", "v3<S-Right>x")
+  press("ab|c^d|ef", "V<S-Left>x")
+  press("ab|c^d|ef", "V<S-Right>x")
+  press("a^b|cd|ef", "<C-q><S-Down><S-Down><S-Down>x")
+  press("a^b cd ef gh|i", "2<C-Del>iZ")
+  press("a^bcdef|x", "12<Del>x")
+  press("a^bc|x", "\"a<Del>iZ")
+  after[#after] = after[#after] .. vim.fn.getreg("a")
+  after[#after] = after[#after] .. "\n"
+  -- What was typed before Shift-Tab stays, and the marker of a comment is no place to stay.
+  press("  a ^", "i0<S-Tab>Z")
+  press("  #^ b|c", "<C-/>iZ")
+  press("a^b", "i<C-v>Z", "V")
+  -- A move that cannot be done ends a macro.
+  vim.fn.setreg("q", vim.keycode("<M-Down>iZ<Esc>"))
+  press("a|b^b|c", "3@q")
+  -- The key that opens a panel or a menu exists in every mode. \96 is a backtick.
+  local missing = {}
+  for _, key in ipairs({ "<C-S-m>", "<C-\96>", "<M-\96>", "<F8>" }) do
+    for _, mode in ipairs({ "n", "i", "x", "s" }) do
+      if vim.fn.maparg(key, mode) == "" and vim.tbl_isempty(vim.fn.maparg(key, mode, false, true)) then
+        missing[#missing + 1] = mode .. key
+      end
+    end
+  end
+  missing[#missing + 1] = vim.fn.maparg("<RightMouse>", "s") == "" and "menu" or nil
+  after[#after] = after[#after] .. " missing:" .. table.concat(missing, ",")
+  print("\n" .. table.concat(after, " "))
+')
+_assert_eq "keys: the same in Normal mode as while typing" "\
+bZc;|a_{|d bZc;|a_{|d bZc;|a_{|d bZc;|a_{|d
+ a_{|d|__bZc; a_{|d|__bZc; a_{|d|__bZc; a_{|d|__bZc;
+ a|bZc a|bZc a|bZc a|bZc
+ aZb|c aZb|c aZb|c aZb|c
+ __#_bZc|d __#_bZc|d __#_bZc|d __#_bZc|d __bZc|d __bZc|d
+ _Z_#_bc|d _Z_#_bc|d
+ Za|bc Za|bc
+ aZ_cd|e aZ_cd|e aZ_cd|e aZ_cd|e
+ aKEPTKEPTZb c|d|aZb|e a|dZe|b|c __#_bZc|d #_ab|#_#_c|#_d abZc abZc
+ b||cd!copied xb||cd b||cd!copied x|cd abx|cd ab|xcd x|cd ab|xcd ab||xd ab||cx ab|xd ab||cx
+ Zab|cd|ef Zab|cd|ef ab|cd|eZf ad|ef!copied ab!copied
+ def|x!copied ab|ef!copied ab|ef!copied a|c|e!copied aZ_ef_gh|i acdef|x!copied aZc|x!copiedb
+ a0Z_ __Zb|c aKEPT|Zb!copied a|c|bZb missing:" "$(tail -13 <<<"$result")"
 
 # A picker, here a window of the same kind, that opens while typing. A cancel goes on where
 # one typed, and a choice does not. Keys that wait already go to the picker.

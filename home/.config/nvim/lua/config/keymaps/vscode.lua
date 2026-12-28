@@ -15,8 +15,8 @@ local map = vim.keymap.set
 local selection_modes = selection.modes
 local select = selection.select
 local map_selection_command = selection.map_command
+local from_normal = selection.from_normal
 local typing = selection.typing
-local typing_by_command = selection.typing_by_command
 
 find.setup()
 paste.setup()
@@ -125,14 +125,14 @@ map("s", "<C-a>", "<Esc>" .. select("ggVG"), { desc = "Select all" })
 map("i", "<C-a>", "<C-Home><C-\\><C-o>V<Cmd>silent! normal! G<CR><C-g>", { desc = "Select all" })
 
 -- Shift-arrow selection (character-wise)
-map("n", "<S-Left>", select("v<Left>"), { desc = "Select left" })
-map("n", "<S-Right>", select("v<Right>"), { desc = "Select right" })
-map("n", "<S-Up>", select("v<Up>"), { desc = "Select up" })
-map("n", "<S-Down>", select("v<Down>"), { desc = "Select down" })
-map(selection_modes, "<S-Left>", "<Left>", { desc = "Extend left" })
-map(selection_modes, "<S-Right>", "<Right>", { desc = "Extend right" })
-map(selection_modes, "<S-Up>", "<Up>", { desc = "Extend up" })
-map(selection_modes, "<S-Down>", "<Down>", { desc = "Extend down" })
+map("n", "<S-Left>", from_normal("<Left>"), { desc = "Select left" })
+map("n", "<S-Right>", from_normal("<Right>"), { desc = "Select right" })
+map("n", "<S-Up>", from_normal("<Up>"), { desc = "Select up" })
+map("n", "<S-Down>", from_normal("<Down>"), { desc = "Select down" })
+map(selection_modes, "<S-Left>", selection.extend_keys("<Left>"), { desc = "Extend left" })
+map(selection_modes, "<S-Right>", selection.extend_keys("<Right>"), { desc = "Extend right" })
+map(selection_modes, "<S-Up>", selection.extend_keys("<Up>"), { desc = "Extend up" })
+map(selection_modes, "<S-Down>", selection.extend_keys("<Down>"), { desc = "Extend down" })
 map("i", "<S-Left>", typing("<Left>"), { desc = "Select left" })
 map("i", "<S-Right>", typing("<Right>"), { desc = "Select right" })
 map("i", "<S-Up>", typing("<Up>"), { desc = "Select up" })
@@ -153,25 +153,35 @@ map("i", "<Home>", moving.home_while_typing, { expr = true, desc = "First text, 
 map("i", "<C-BS>", "<C-g>u<C-S-w>", { desc = "Delete word left" })
 map("i", "<C-Del>", moving.delete_word_right, { expr = true, desc = "Delete word right" })
 
+-- Ctrl-Home goes to the first character, not only to its line. Both end a selection made with
+-- Shift or the mouse; after `v` and `V` they extend it.
+map("n", "<C-Home>", "<C-Home>0", { desc = "File start" })
+map("s", "<C-Home>", "<Esc><Cmd>normal! gg0<CR>", { desc = "Clear selection, file start" })
+map("s", "<C-End>", "<Esc><C-End>", { desc = "Clear selection, file end" })
+
+-- Delete and Ctrl-Delete take nothing to the clipboard, as while typing.
+map("n", "<Del>", moving.delete, { expr = true, desc = "Delete character" })
+map("n", "<C-Del>", moving.delete_word_right_in_normal, { expr = true, desc = "Delete word right" })
+
 -- Ctrl-Shift-arrow selection (word-wise)
-map("n", "<C-S-Left>", select("vb"), { desc = "Select word left" })
-map("n", "<C-S-Right>", select("ve"), { desc = "Select word right" })
+map("n", "<C-S-Left>", from_normal("b"), { desc = "Select word left" })
+map("n", "<C-S-Right>", from_normal("e"), { desc = "Select word right" })
 map_selection_command("<C-S-Left>", "b", { desc = "Extend word left" })
 map_selection_command("<C-S-Right>", "e", { desc = "Extend word right" })
-map("i", "<C-S-Left>", typing_by_command("b"), { desc = "Select word left" })
-map("i", "<C-S-Right>", typing_by_command("e"), { desc = "Select word right" })
+map("i", "<C-S-Left>", typing("b"), { desc = "Select word left" })
+map("i", "<C-S-Right>", typing("e"), { desc = "Select word right" })
 
 -- Shift-Home/End selection
-map("n", "<S-Home>", select("v<Home>"), { desc = "Select to line start" })
-map("n", "<S-End>", select("v<End>"), { desc = "Select to line end" })
+map("n", "<S-Home>", from_normal("<Home>"), { desc = "Select to line start" })
+map("n", "<S-End>", from_normal("<End>"), { desc = "Select to line end" })
 map(selection_modes, "<S-Home>", "<Home>", { desc = "Extend to line start" })
 map(selection_modes, "<S-End>", "<End>", { desc = "Extend to line end" })
 map("i", "<S-Home>", typing("<Home>"), { desc = "Select to line start" })
 map("i", "<S-End>", typing("<End>"), { desc = "Select to line end" })
 
 -- Shift-PageUp/Down selection
-map("n", "<S-PageUp>", select("v<PageUp>"), { desc = "Select page up" })
-map("n", "<S-PageDown>", select("v<PageDown>"), { desc = "Select page down" })
+map("n", "<S-PageUp>", from_normal("<PageUp>"), { desc = "Select page up" })
+map("n", "<S-PageDown>", from_normal("<PageDown>"), { desc = "Select page down" })
 map(selection_modes, "<S-PageUp>", "<PageUp>", { desc = "Extend page up" })
 map(selection_modes, "<S-PageDown>", "<PageDown>", { desc = "Extend page down" })
 map("i", "<S-PageUp>", typing("<PageUp>"), { desc = "Select page up" })
@@ -241,33 +251,32 @@ local function on_selected_lines(command)
   end
 end
 
--- Move / duplicate lines (Alt-Up/Down, Alt-Shift-Up/Down)
-map("n", "<M-Up>", ":m .-2<cr>==", { desc = "Move line up" })
-map("n", "<M-Down>", ":m .+1<cr>==", { desc = "Move line down" })
-map(
-  selection_modes,
-  "<M-Up>",
-  on_selected_lines("m '<-2<cr>gv=gv"),
-  { expr = true, desc = "Move selection up" }
-)
-map(
-  selection_modes,
-  "<M-Down>",
-  on_selected_lines("m '>+1<cr>gv=gv"),
-  { expr = true, desc = "Move selection down" }
-)
+-- Move / duplicate lines (Alt-Up/Down, Alt-Shift-Up/Down). Alt-J/K, which LazyVim has for
+-- moving, do the same.
+for key, step in pairs({ ["<M-Up>"] = -1, ["<M-k>"] = -1, ["<M-Down>"] = 1, ["<M-j>"] = 1 }) do
+  local desc = step > 0 and "down" or "up"
+  local move = ("<Cmd>lua require('config.keymaps.vscode.lines').move(%d)<CR>"):format(step)
+  map("n", key, move, { desc = "Move line " .. desc })
+  -- While typing, as an undo step of its own.
+  map("i", key, "<C-g>u" .. move .. "<C-g>u", { desc = "Move line " .. desc })
+  map(selection_modes, key, function()
+    local count = vim.v.count1
+    local to = step > 0 and "'>+" .. count or "'<-" .. count + 1
+    return on_selected_lines("m " .. to .. "<cr>gv=gv")()
+  end, { expr = true, desc = "Move selection " .. desc })
+end
 map("n", "<M-S-Up>", ":t .-1<cr>", { desc = "Duplicate line up" })
 map("n", "<M-S-Down>", ":t .<cr>", { desc = "Duplicate line down" })
 
 -- The same while typing, as undo steps of their own.
 for key, line in pairs({
-  ["<M-Up>"] = { "'move .-2', true", "Move line up" },
-  ["<M-Down>"] = { "'move .+1', true", "Move line down" },
-  ["<M-S-Up>"] = { "'copy .-1'", "Duplicate line up" },
-  ["<M-S-Down>"] = { "'copy .'", "Duplicate line down" },
+  ["<M-S-Up>"] = { "copy .-1", "Duplicate line up" },
+  ["<M-S-Down>"] = { "copy .", "Duplicate line down" },
 }) do
-  local move = "<Cmd>lua require('config.keymaps.vscode.lines').while_typing(" .. line[1] .. ")<CR>"
-  map("i", key, "<C-g>u" .. move .. "<C-g>u", { desc = line[2] })
+  local copy = "<Cmd>lua require('config.keymaps.vscode.lines').copy_while_typing('"
+    .. line[1]
+    .. "')<CR>"
+  map("i", key, "<C-g>u" .. copy .. "<C-g>u", { desc = line[2] })
 end
 map(
   selection_modes,
@@ -299,8 +308,17 @@ map("s", "<C-v>", paste.put_over(selection.command("P")), { expr = true, desc = 
 -- The same through Yanky, for its history.
 map({ "n", "x" }, "p", paste.put_with_history, { desc = "Paste at cursor" })
 map({ "n", "x" }, "P", paste.put_with_history, { desc = "Paste at cursor" })
+-- While typing, Ctrl-Q still inserts the next key as it is.
+map(
+  "i",
+  "<C-v>",
+  "<Cmd>lua require('config.keymaps.vscode.paste').put_while_typing()<CR>",
+  { desc = "Paste at cursor" }
+)
 -- Preserve Vim's visual-block entry point now that Ctrl-V is clipboard paste.
 map("n", "<C-q>", "<C-v>", { desc = "Visual block" })
+-- The mouse menu of a Shift selection.
+map("s", "<RightMouse>", selection.open_menu, { expr = true, desc = "Menu of the selection" })
 
 -- Jump by function with Ctrl-Up/Down
 map("n", "<C-Up>", functions.previous(), { expr = true, desc = "Previous function" })
@@ -347,6 +365,12 @@ for key, command in pairs({ ["<Tab>"] = ">", ["<S-Tab>"] = "<" }) do
   map("x", key, command .. "gv", { desc = desc })
   map("s", key, selection.indent(command), { desc = desc })
 end
+-- While typing, Neovim would insert a tab for it, except in a snippet.
+map("i", "<S-Tab>", function()
+  return vim.snippet.active({ direction = -1 }) and "<Cmd>lua vim.snippet.jump(-1)<CR>"
+    -- Ctrl-D alone would also delete a 0 or ^ before it.
+    or "<C-g>u<C-d>"
+end, { expr = true, desc = "Dedent line" })
 
 -- Find
 map("n", "<C-f>", find.start_find, { expr = true, desc = "Find" })
@@ -392,8 +416,8 @@ end
 -- Problems and diagnostic navigation reuse the existing Trouble and native
 -- diagnostic surfaces rather than adding another editor integration.
 for key, count in pairs({ ["<F8>"] = 1, ["<S-F8>"] = -1, ["<F20>"] = -1 }) do
-  map({ "n", "i", "s" }, key, function()
-    if vim.fn.mode():match("[sS\19]") then
+  map({ "n", "i", "x", "s" }, key, function()
+    if vim.fn.mode():match("[vVsS\22\19]") then
       -- Neovim goes back to Insert mode afterwards when the selection began there.
       vim.cmd("normal! \27")
     end
@@ -401,21 +425,34 @@ for key, count in pairs({ ["<F8>"] = 1, ["<S-F8>"] = -1, ["<F20>"] = -1 }) do
   end, { desc = count == 1 and "Next diagnostic" or "Previous diagnostic" })
 end
 map("n", "<C-S-m>", "<cmd>Trouble diagnostics toggle<cr>", { desc = "Problems" })
+-- The key of a panel, while typing and with a selection: Normal mode first.
+map(
+  { "i", "x", "s" },
+  "<C-S-m>",
+  "<C-\\><C-n><cmd>Trouble diagnostics toggle<cr>",
+  { desc = "Problems" }
+)
 
 -- Toggle comment (Ctrl-/). Legacy terminal protocols encode the physical chord
 -- as Ctrl-_, while CSI-u-capable terminals preserve Ctrl-/ distinctly.
--- `remap = true` chains into ts-comments.nvim's `gc`/`gcc` for per-filetype syntax.
+-- The cursor stays at its text. Both ways end in the mapping of `gc`, for which
+-- ts-comments.nvim has the syntax of each file type.
+local toggle_comment = "<Cmd>lua require('config.keymaps.vscode.lines').toggle_comment()<CR>"
 for _, key in ipairs({ "<C-/>", "<C-_>" }) do
-  map("n", key, "gcc", { remap = true, desc = "Toggle comment" })
+  map("n", key, toggle_comment, { desc = "Toggle comment" })
   map_selection_command(key, "gc", { remap = true, desc = "Toggle comment" })
-  map("i", key, "<Esc>gcca", { remap = true, desc = "Toggle comment" })
+  map("i", key, "<C-g>u" .. toggle_comment .. "<C-g>u", { desc = "Toggle comment" })
 end
+map("n", "gcc", toggle_comment, { desc = "Toggle comment line" })
 
 -- C-` mirrors VSCode's terminal toggle. C-/ is now used for commenting.
 -- Separate count values so Snacks treats these as distinct terminal instances.
-map({ "n", "t" }, "<C-`>", function()
-  Snacks.terminal(nil, { count = 91, win = { position = "right" } })
-end, { desc = "Toggle terminal (right)" })
-map({ "n", "t" }, "<M-`>", function()
-  Snacks.terminal(nil, { count = 92, win = { position = "bottom" } })
-end, { desc = "Toggle terminal (bottom)" })
+for key, panel in pairs({ ["<C-`>"] = { 91, "right" }, ["<M-`>"] = { 92, "bottom" } }) do
+  local desc = ("Toggle terminal (%s)"):format(panel[2])
+  local toggle = ("<Plug>(dot-terminal-%s)"):format(panel[2])
+  map({ "n", "t" }, toggle, function()
+    Snacks.terminal(nil, { count = panel[1], win = { position = panel[2] } })
+  end, { desc = desc })
+  map({ "n", "t" }, key, toggle, { remap = true, desc = desc })
+  map({ "i", "x", "s" }, key, "<C-\\><C-n>" .. toggle, { remap = true, desc = desc })
+end
