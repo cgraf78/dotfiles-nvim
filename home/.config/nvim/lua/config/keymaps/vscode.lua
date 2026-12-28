@@ -6,6 +6,7 @@
 local selection = require("config.keymaps.vscode.selection")
 local find = require("config.keymaps.vscode.find")
 local replace = require("config.keymaps.vscode.replace")
+local functions = require("config.keymaps.vscode.functions")
 local lsp = require("config.keymaps.vscode.lsp")
 local paste = require("config.keymaps.vscode.paste")
 
@@ -165,8 +166,18 @@ map(selection_modes, "<PageUp>", "<Esc><PageUp>", { desc = "Clear selection, pag
 map(selection_modes, "<PageDown>", "<Esc><PageDown>", { desc = "Clear selection, page down" })
 map(selection_modes, "<C-Left>", "<Esc>b", { desc = "Clear selection, word left" })
 map(selection_modes, "<C-Right>", "<Esc>w", { desc = "Clear selection, word right" })
-map(selection_modes, "<C-Up>", "<Esc>[m", { desc = "Clear selection, previous function" })
-map(selection_modes, "<C-Down>", "<Esc>]m", { desc = "Clear selection, next function" })
+map(
+  selection_modes,
+  "<C-Up>",
+  "<Esc>" .. functions.previous_keys,
+  { desc = "Clear selection, previous function" }
+)
+map(
+  selection_modes,
+  "<C-Down>",
+  "<Esc>" .. functions.next_keys,
+  { desc = "Clear selection, next function" }
+)
 
 -- Run an Ex command on the selected lines, and select them again. A selection of whole
 -- lines ends at the start of the next line, which has nothing selected: leave that out.
@@ -234,12 +245,17 @@ map({ "n", "x" }, "p", paste.put_before, { expr = true, remap = true, desc = "Pa
 map("n", "<C-q>", "<C-v>", { desc = "Visual block" })
 
 -- Jump by function with Ctrl-Up/Down
-map("n", "<C-Up>", "[m", { desc = "Previous function" })
-map("n", "<C-Down>", "]m", { desc = "Next function" })
-map("n", "<C-S-Up>", select("v[m"), { desc = "Select to previous function" })
-map("n", "<C-S-Down>", select("v]m"), { desc = "Select to next function" })
-map_selection_command("<C-S-Up>", "[m", { desc = "Extend to previous function" })
-map_selection_command("<C-S-Down>", "]m", { desc = "Extend to next function" })
+map("n", "<C-Up>", functions.previous_keys, { desc = "Previous function" })
+map("n", "<C-Down>", functions.next_keys, { desc = "Next function" })
+map(
+  "n",
+  "<C-S-Up>",
+  select("v" .. functions.previous_keys),
+  { desc = "Select to previous function" }
+)
+map("n", "<C-S-Down>", select("v" .. functions.next_keys), { desc = "Select to next function" })
+map_selection_command("<C-S-Up>", functions.previous_keys, { desc = "Extend to previous function" })
+map_selection_command("<C-S-Down>", functions.next_keys, { desc = "Extend to next function" })
 
 -- LSP aliases
 map({ "n", "i", "x", "s" }, "<F2>", lsp.rename_symbol, { desc = "Rename symbol" })

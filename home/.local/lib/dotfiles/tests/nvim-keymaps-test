@@ -568,6 +568,45 @@ result=$(_nvim_lua '
   end
 ')
 _assert_eq "keys: Ctrl-Y is left to redo by the completion plugin" "false" "$result"
+# Neovim's own `]m` finds nothing in most languages. LazyVim's `]f` knows them, but does
+# nothing in the second buffer, whose language has no functions. The third has no parser.
+result=$(_nvim_vscode_keys '
+  local text = { "class A {", "  void one() {", "  }", "  void two() {", "  }", "}" }
+  local after = {}
+  local function press(keys)
+    vim.api.nvim_feedkeys(vim.keycode("<Esc>gg0"), "xt", false)
+    vim.api.nvim_feedkeys(vim.keycode(keys), "xt", false)
+    local other = vim.fn.mode() ~= "n" and vim.fn.mode() .. vim.fn.line("v") .. "-" or ""
+    after[#after + 1] = other .. vim.fn.line(".")
+  end
+  local function press_all()
+    press("<C-Down>")
+    press("2<C-Down>")
+    press("G<C-Up>")
+    press("<C-S-Down>")
+    press("<S-Right><C-S-Down>")
+    press("<S-Right><C-Down>")
+    print(table.concat(after, " "))
+    after = {}
+  end
+  vim.treesitter.query.get = function(language, name)
+    assert(name == "textobjects")
+    return { captures = { "class.outer", language == "functional" and "function.outer" or nil } }
+  end
+  for _, language in ipairs({ "functional", "data", "none" }) do
+    vim.cmd("new")
+    vim.bo.filetype = language
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, text)
+    for key, line in pairs(language ~= "none" and { ["]f"] = 3, ["[f"] = 5 } or {}) do
+      vim.keymap.set({ "n", "x", "o" }, key, function()
+        vim.api.nvim_win_set_cursor(0, { line + vim.v.count1 - 1, 0 })
+      end, { buffer = true })
+    end
+    press_all()
+  end
+')
+_assert_eq "keys: Ctrl-Up and Ctrl-Down go to functions by syntax, or else by braces" \
+  $'3 4 5 s1-3 s1-3 3\n1 2 4 s1-1 s1-1 1\n1 2 4 s1-1 s1-1 1' "$result"
 
 # Selecting a line with Shift-Down ends at the start of the next one, which stays.
 result=$(_nvim_vscode_keys '
