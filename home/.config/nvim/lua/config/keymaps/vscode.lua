@@ -179,10 +179,20 @@ map("i", "<S-PageDown>", typing("<PageDown>"), { desc = "Select page down" })
 
 -- Unmodified arrows in visual mode: clear selection and move.
 -- Vim's default keeps the selection alive, which is confusing for VSCode muscle memory.
-map(selection_modes, "<Left>", "<Esc><Left>", { desc = "Clear selection, move left" })
-map(selection_modes, "<Right>", "<Esc><Right>", { desc = "Clear selection, move right" })
-map(selection_modes, "<Up>", "<Esc><Up>", { desc = "Clear selection, move up" })
-map(selection_modes, "<Down>", "<Esc><Down>", { desc = "Clear selection, move down" })
+map("x", "<Left>", "<Esc><Left>", { desc = "Clear selection, move left" })
+map("x", "<Right>", "<Esc><Right>", { desc = "Clear selection, move right" })
+map("x", "<Up>", "<Esc><Up>", { desc = "Clear selection, move up" })
+map("x", "<Down>", "<Esc><Down>", { desc = "Clear selection, move down" })
+-- A Shift or mouse selection ends at the side that the key points to.
+map("s", "<Left>", selection.leave("start"), { expr = true, desc = "To the selection's start" })
+map("s", "<Right>", selection.leave("finish"), { expr = true, desc = "To the selection's end" })
+map("s", "<Up>", selection.leave("start", "<Up>"), { expr = true, desc = "Up from the selection" })
+map(
+  "s",
+  "<Down>",
+  selection.leave("finish", "<Down>"),
+  { expr = true, desc = "Down from the selection" }
+)
 map(selection_modes, "<Home>", function()
   return "<Esc>" .. moving.home()
 end, { expr = true, desc = "Clear selection, move to first text, then line start" })
@@ -248,6 +258,17 @@ map(
 )
 map("n", "<M-S-Up>", ":t .-1<cr>", { desc = "Duplicate line up" })
 map("n", "<M-S-Down>", ":t .<cr>", { desc = "Duplicate line down" })
+
+-- The same while typing, as undo steps of their own.
+for key, line in pairs({
+  ["<M-Up>"] = { "'move .-2', true", "Move line up" },
+  ["<M-Down>"] = { "'move .+1', true", "Move line down" },
+  ["<M-S-Up>"] = { "'copy .-1'", "Duplicate line up" },
+  ["<M-S-Down>"] = { "'copy .'", "Duplicate line down" },
+}) do
+  local move = "<Cmd>lua require('config.keymaps.vscode.lines').while_typing(" .. line[1] .. ")<CR>"
+  map("i", key, "<C-g>u" .. move .. "<C-g>u", { desc = line[2] })
+end
 map(
   selection_modes,
   "<M-S-Up>",
@@ -376,13 +397,14 @@ end
 
 -- Problems and diagnostic navigation reuse the existing Trouble and native
 -- diagnostic surfaces rather than adding another editor integration.
-map("n", "<F8>", function()
-  jump_diagnostic(1)
-end, { desc = "Next diagnostic" })
-for _, key in ipairs({ "<S-F8>", "<F20>" }) do
-  map("n", key, function()
-    jump_diagnostic(-1)
-  end, { desc = "Previous diagnostic" })
+for key, count in pairs({ ["<F8>"] = 1, ["<S-F8>"] = -1, ["<F20>"] = -1 }) do
+  map({ "n", "i", "s" }, key, function()
+    if vim.fn.mode():match("[sS\19]") then
+      -- Neovim goes back to Insert mode afterwards when the selection began there.
+      vim.cmd("normal! \27")
+    end
+    jump_diagnostic(count)
+  end, { desc = count == 1 and "Next diagnostic" or "Previous diagnostic" })
 end
 map("n", "<C-S-m>", "<cmd>Trouble diagnostics toggle<cr>", { desc = "Problems" })
 

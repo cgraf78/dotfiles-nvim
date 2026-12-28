@@ -1055,7 +1055,7 @@ tab=$'\t'
 _assert_eq "typing: a Shift selection begins at the cursor, and every way out goes on typing" "\
 ab_Zd_ef|gh_ij|kl abZcd_ef|gh_ij|kl ab_Z_ef|gh_ij|kl Zcd_ef|gh_ij|kl ab_Z|gh_ij|kl\
  Zcd_ef|gh_ij|kl ab_Zij|kl aZh_ij|kl Z
-ends ab_cd_ef|ghZ_ij|kl ab_cd_ef|gh_iZj|kl ab_Zcd_ef|gh_ij|kl ab_cd_ef|gh_ij|klZ\
+ends ab_cd_ef|gZh_ij|kl ab_cd_ef|gh_Zij|kl aZb_cd_ef|gh_ij|kl ab_cd_ef|gh_ij|klZ\
  ab_cd_ef|Zgh_ij|kl ab_cd_ef|gh_ijZ|kl ab_cd_ef|Zgh_ij|kl ab_cd_ef|gh_ij|Zkl\
  ab_cd_ef|gh_Zij|kl ab_cd_ef|gh_Zij|kl ab_cd_ef|gZij|kl ab_cd_ef|gZij|kl ab_cd_ef|gZij|kl\
  ab_cd_ef|gPZij|kl
@@ -1110,6 +1110,204 @@ KEPT:xB_CD KEPT:dB_CD KEPT:yB_CD KEPT:cB_CD KEPT:sB_CD KEPT:B_CD KEPT:B_CD KEPT:
 others KEPT:xB_CD KEPT:x_CD KEPT:x KEPT: KEPT:x KEPT:yB_CD
 visual A:B_CD A:B_CD A:AB_CD A:zB_CD A:zB_CD A:B_CD A:B_CD KEPT:KEPTB_CD A:B_CD A:AB_CD
 lines AB CD:EF AB CD:AB_CD AB CD:EF" "$(tail -4 <<<"$result")"
+
+# Moving without Shift ends the selection where VS Code does: Left and Right at its start and
+# end, Up and Down from there, the others from the cursor. A letter typed last shows the
+# place while typing. After `v`, the keys go on from the cursor.
+result=$(_nvim_vscode_keys '
+  vim.cmd("vsplit")
+  vim.api.nvim_win_set_width(0, 12)
+  vim.wo.number, vim.wo.signcolumn = false, "no"
+  local after = {}
+  local function press(keys, lines)
+    vim.api.nvim_feedkeys(vim.keycode("<Esc><Esc>"), "xt", false)
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, lines or { "abcdef", "ghijkl", "mnopqr" })
+    vim.api.nvim_win_set_cursor(0, { 2, 2 })
+    vim.api.nvim_feedkeys(vim.keycode(keys), "xt", false)
+    local place = vim.fn.line(".") .. ":" .. vim.fn.col(".")
+    after[#after + 1] = keys:match("^i") and table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "|") or place
+  end
+  local function group(name, first, keys)
+    after[#after] = (after[#after] or "") .. "\n" .. name
+    for _, key in ipairs({ "<Left>", "<Right>", "<Up>", "<Down>", "<Home>", "<End>" }) do
+      press(first .. key .. keys)
+    end
+  end
+  group("typing", "i<S-Right><S-Right>", "Z")
+  group("back", "i<S-Left><S-Left>", "Z")
+  group("lines", "i<S-Down>", "Z")
+  group("normal", "<S-Right><S-Right>", "")
+  group("visual", "vl", "")
+  after[#after] = after[#after] .. "\nothers"
+  press("i<C-a><Left>Z")
+  press("i<C-a><Right>Z")
+  press("gg0<S-Right><Up>")
+  press("G$<S-Left><Down>")
+  press("i<S-Right><Right>Z", { "", "\195\164\195\182\195\188", "" })
+  press("i<S-Right><Down>Z", { "", "abcdefghijklmnopqrstuvwxyz", "" })
+  press("i<S-Right><Right>Z<Esc>u")
+  press("<S-Right><S-Right><Left>gvd:let @a = getline(2)<CR>")
+  after[#after] = vim.fn.getreg("a")
+  press("i<S-Right><S-Right><Up>Z<Esc>gvd:let @a = getline(2)<CR>")
+  print("\n" .. table.concat(after, " "))
+')
+_assert_eq "selection: moving without Shift ends it at the side of the key" "\
+abcdef|ghZijkl|mnopqr abcdef|ghijZkl|mnopqr abZcdef|ghijkl|mnopqr abcdef|ghijkl|mnopZqr\
+ abcdef|Zghijkl|mnopqr abcdef|ghijklZ|mnopqr
+back abcdef|Zghijkl|mnopqr abcdef|ghZijkl|mnopqr Zabcdef|ghijkl|mnopqr abcdef|ghijkl|mnZopqr\
+ abcdef|Zghijkl|mnopqr abcdef|ghijklZ|mnopqr
+lines abcdef|ghZijkl|mnopqr abcdef|ghijkl|mnZopqr abZcdef|ghijkl|mnopqr abcdef|ghijkl|mnZopqr\
+ abcdef|ghijkl|Zmnopqr abcdef|ghijkl|mnopqrZ
+normal 2:3 2:5 1:3 3:5 2:1 2:6
+visual 2:3 2:5 1:4 3:4 2:1 2:6
+others Zabcdef|ghijkl|mnopqr abcdef|ghijkl|mnopqrZ 1:1 3:6 |äöZü|\
+ |abcdefghijklmnoZpqrstuvwxyz| abcdef|ghijkl|mnopqr ghkl abZcdef|ghkl|mnopqr" "$(tail -6 <<<"$result")"
+
+# The keys that work on the whole line or window, while typing. A letter typed last shows
+# the place, and that Insert mode goes on.
+result=$(_nvim_vscode_keys '
+  vim.bo.shiftwidth = 2
+  local after = {}
+  local function press(line, col, keys, lines)
+    vim.api.nvim_feedkeys(vim.keycode("<Esc><Esc>"), "xt", false)
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, lines or { "ab", "cdef", "gh" })
+    vim.bo.undolevels = vim.bo.undolevels
+    vim.api.nvim_win_set_cursor(0, { line, col - 1 })
+    vim.api.nvim_feedkeys(vim.keycode("i" .. keys), "xt", false)
+    after[#after + 1] = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "|"):gsub(" ", "_")
+  end
+  press(2, 3, "<M-Down>Z")
+  press(2, 3, "<M-Up>Z")
+  press(2, 3, "<M-S-Down>Z")
+  press(2, 3, "<M-S-Up>Z")
+  press(1, 2, "<M-Up>Z")
+  press(3, 3, "<M-Down>Z")
+  press(3, 3, "<M-Up><M-Up><M-Up>Z")
+  press(2, 3, "Q<M-Down>R<Esc>u")
+  press(2, 3, "Q<M-Down>R<Esc>uu")
+  vim.bo.cindent = true
+  -- A line gets the indentation of its new place, and keeps its own where it cannot go.
+  press(3, 1, "<M-Up>Z", { "a {", "b;", "c;" })
+  press(2, 4, "<M-Down>Z", { "a;", "   b;" })
+  vim.bo.buftype = "nofile"
+  press(2, 3, "<M-Down><M-S-Down>Z")
+  print("\n" .. table.concat(after, " "))
+')
+_assert_eq "typing: Alt with an arrow moves or duplicates the line, and typing goes on" \
+  "ab|gh|cdZef cdZef|ab|gh ab|cdef|cdZef|gh ab|cdZef|cdef|gh aZb|cdef|gh ab|cdef|gZh gZh|ab|cdef\
+ ab|gh|cdQef ab|cdQef|gh a_{|__Zc;|b; a;|___Zb; ab|cdZef|gh" "$(tail -1 <<<"$result")"
+
+result=$(_nvim_vscode_keys '
+  local at = { { lnum = 0, col = 1, message = "one" }, { lnum = 2, col = 1, message = "two" } }
+  local after = {}
+  for _, keys in ipairs({ "i<F8>Z", "i<S-F8>Z", "i<F20>Z", "i<F8><F8>Z", "<F8>x", "<S-Right><F8>x" }) do
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { "ab", "cdef", "gh" })
+    vim.diagnostic.set(vim.api.nvim_create_namespace("test"), 0, at)
+    vim.api.nvim_feedkeys(vim.keycode("<Esc><Esc>2G0" .. keys), "xt", false)
+    after[#after + 1] = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "|")
+  end
+  print("\n" .. table.concat(after, " "))
+')
+_assert_eq "typing: F8 goes to the next problem" \
+  "ab|cdef|gZh aZb|cdef|gh aZb|cdef|gh aZb|cdef|gh ab|cdef|g ab|cdef|g" \
+  "$(tail -1 <<<"$result")"
+
+# A picker, here a window of the same kind, that opens while typing. A cancel goes on where
+# one typed, and a choice does not. Keys that wait already go to the picker.
+result=$(_nvim_lua '
+  local child = vim.fn.jobstart(
+    { vim.v.progpath, "--embed", "--headless", "-u", "NONE", "-i", "NONE", "-n" },
+    { rpc = true }
+  )
+  local function lua(code, ...)
+    return vim.rpcrequest(child, "nvim_exec_lua", code, { ... })
+  end
+  lua([[
+    package.path = ...
+    vim.o.selection = "exclusive"
+    require("config.keymaps.vscode")
+    package.loaded["telescope.actions"] = {
+      close = function(prompt)
+        vim.g.typed = vim.fn.getline(1)
+        vim.api.nvim_buf_delete(prompt, { force = true })
+        -- As Telescope does: leaving Insert mode in the prompt moves this cursor, too.
+        local cursor = vim.api.nvim_win_get_cursor(0)
+        pcall(vim.api.nvim_win_set_cursor, 0, { cursor[1], cursor[2] + 1 })
+      end,
+    }
+    local pickers = require("config.keymaps.vscode.pickers")
+    local function open()
+      local prompt = vim.api.nvim_create_buf(false, true)
+      vim.bo[prompt].buftype = "prompt"
+      vim.fn.prompt_setprompt(prompt, "")
+      vim.api.nvim_open_win(prompt, true, { relative = "editor", row = 1, col = 1, width = 9, height = 1 })
+      vim.cmd("startinsert")
+      vim.keymap.set("i", "<Esc>", function() pickers.cancel(prompt) end, { buffer = prompt })
+      vim.keymap.set("i", "<CR>", function()
+        require("telescope.actions").close(prompt)
+        vim.api.nvim_win_set_cursor(0, { 2, 0 })
+      end, { buffer = prompt })
+      -- An action at the place where one typed, as in the command palette.
+      vim.keymap.set("i", "<Tab>", function()
+        require("telescope.actions").close(prompt)
+        -- Leaving Insert mode has moved it.
+        vim.api.nvim_win_set_cursor(0, { 1, 0 })
+        pickers.act(prompt, function() vim.cmd("normal! x") end)
+      end, { buffer = prompt })
+    end
+    vim.keymap.set("n", "<C-p>", open)
+    vim.keymap.set({ "i", "s" }, "<C-p>", pickers.while_typing(open))
+  ]], package.path)
+  local after = {}
+  for _, case in ipairs({ { "i<C-p>pick<Esc>Z", "i" }, { "A<C-p>pick<Esc>Z", "i" }, { "i<S-Right><C-p>pick<Esc>Z", "i" },
+    { "i<C-p>pick<CR>", "n" }, { "<C-p>pick<Esc>", "n" }, { "<S-Right><C-p>pick<Esc>", "n" },
+    { "i<C-p>pick<Tab>", "n" }, { "vl<Esc>0R<C-p>pick<Esc>Z", "i" } }) do
+    lua([[
+      vim.cmd("stopinsert")
+      vim.g.typed = ""
+      vim.api.nvim_buf_set_lines(0, 0, -1, false, { "abcd", "ef" })
+      vim.api.nvim_win_set_cursor(0, { 1, 1 })
+      vim.wait(20)
+    ]])
+    vim.rpcrequest(child, "nvim_input", case[1])
+    local function state()
+      return lua([[
+        return vim.fn.mode() .. vim.g.typed .. " " .. vim.fn.line(".") .. ":" .. vim.fn.col(".") .. " " .. vim.fn.getline(1)
+      ]])
+    end
+    vim.wait(5000, function()
+      local now = state()
+      return now:find("^" .. case[2] .. "pick") ~= nil and (case[2] == "n" or now:find("Z") ~= nil)
+    end, 5)
+    after[#after + 1] = state()
+    vim.rpcrequest(child, "nvim_input", "<Esc>")
+    vim.wait(5000, function()
+      return lua("return vim.fn.mode()") == "n"
+    end, 5)
+  end
+  -- Not in a prompt or the like.
+  lua([[
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { "abcd" })
+    vim.bo.buftype = "nofile"
+  ]])
+  vim.rpcrequest(child, "nvim_input", "0i<C-p>Z")
+  vim.wait(5000, function()
+    return lua("return vim.fn.getline(1)"):find("Z") ~= nil
+  end, 5)
+  after[#after + 1] = lua([[return vim.fn.winnr("$") .. " " .. vim.fn.getline(1)]])
+  print(table.concat(after, "\n"))
+  vim.fn.jobstop(child)
+')
+_assert_eq "typing: a picker that is cancelled goes back to typing" "\
+ipick 1:3 aZbcd
+ipick 1:6 abcdZ
+ipick 1:4 abZcd
+npick 2:1 abcd
+npick 1:2 abcd
+npick 1:3 abcd
+npick 1:2 acd
+ipick 1:2 Zabcd
+1 Zabcd" "$result"
 
 # What Shift-F3, Shift-F8, and Shift-F12 are in tmux.
 result=$(_nvim_vscode_keys '

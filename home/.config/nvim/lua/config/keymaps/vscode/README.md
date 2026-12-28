@@ -22,6 +22,8 @@ Keep modules focused by user workflow:
 - `lsp.lua` owns VSCode-style LSP aliases.
 - `paste.lua` owns paste-mode integration.
 - `selection.lua` owns the shared selection helpers.
+- `lines.lua` moves and duplicates the line while typing.
+- `pickers.lua` opens pickers while typing and goes back to it after a cancel.
 
 A Shift selection that begins in Insert mode uses `selection.typing()`. Neovim then
 goes back to Insert mode by itself when the selection ends. A mapping that must end in
