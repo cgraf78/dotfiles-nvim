@@ -1,3 +1,5 @@
+local selection = require("config.keymaps.vscode.selection")
+
 local M = {}
 
 function M.setup()
@@ -23,6 +25,21 @@ function M.setup()
       next_piece = { buf = vim.api.nvim_get_current_buf(), row = cursor[1] - 1, col = cursor[2] }
       next_piece.start = cursor
     end
+    if phase < 2 and vim.fn.mode():match("[vVsS\22\19]") and selection.is_typing() then
+      -- Neovim's own way would not come back to Insert mode.
+      local visual = vim.fn.mode():match("[sS\19]") and "\7" or ""
+      vim.cmd("silent normal! " .. visual .. '"_d')
+      local start = vim.api.nvim_buf_get_mark(0, "[")
+      if start[1] > vim.api.nvim_buf_line_count(0) then
+        -- Whole lines at the end of the file are gone, and there is no line to paste into.
+        pcall(vim.cmd.undojoin)
+        vim.api.nvim_buf_set_lines(0, -1, -1, false, { "" })
+        -- The mark can be several lines too far.
+        start = { vim.api.nvim_buf_line_count(0), 0 }
+      end
+      next_piece = { buf = vim.api.nvim_get_current_buf(), row = start[1] - 1, col = start[2] }
+      next_piece.start, next_piece.joined, next_piece.is_typing = start, true, true
+    end
     if not next_piece then
       return orig_paste(lines, phase)
     end
@@ -44,6 +61,12 @@ function M.setup()
       -- As after any other paste, for `[v`].
       vim.api.nvim_buf_set_mark(at.buf, "[", at.start[1], at.start[2], {})
       vim.api.nvim_buf_set_mark(at.buf, "]", at.row + 1, math.max(at.col - 1, 0), {})
+    end
+    if at.is_typing and (phase == -1 or phase == 3) then
+      local is_at_end = at.col >= #vim.api.nvim_get_current_line()
+      -- What is typed now is an undo step of its own.
+      local keys = "<C-\\><C-n>" .. (is_at_end and "A" or "i") .. "<C-g>u"
+      vim.api.nvim_feedkeys(vim.keycode(keys), "ni", false)
     end
     return true
   end

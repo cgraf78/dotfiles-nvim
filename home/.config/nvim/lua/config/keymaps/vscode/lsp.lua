@@ -8,7 +8,8 @@ end
 
 local function clear_selection_if_needed()
   if vim.fn.mode():match("[vVsS]") then
-    vim.api.nvim_feedkeys(vim.keycode("<Esc>"), "x", false)
+    -- `<Esc>` would go back to Insert mode when the selection began there.
+    vim.api.nvim_feedkeys(vim.keycode("<C-\\><C-n>"), "x", false)
   end
 end
 

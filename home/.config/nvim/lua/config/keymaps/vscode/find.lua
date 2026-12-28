@@ -64,7 +64,7 @@ function M.find_selection()
     text = literal(text)
   end
   -- `<` as a key name, or the name of a key in the text would press that key.
-  return "<Esc>" .. open_find() .. text:gsub("<", "<lt>")
+  return "<C-\\><C-n>" .. open_find() .. text:gsub("<", "<lt>")
 end
 
 function M.start_find()
@@ -218,7 +218,7 @@ function M.select_previous_search(from_insert)
     vim.cmd("stopinsert")
   elseif mode:match("[vVsS]") then
     start = selection.bounds()
-    vim.api.nvim_feedkeys(vim.keycode("<Esc>"), "x", false)
+    vim.api.nvim_feedkeys(vim.keycode("<C-\\><C-n>"), "x", false)
   end
 
   if vim.fn.getreg("/") == "" then
@@ -253,7 +253,7 @@ function M.select_next_search(from_insert)
     vim.cmd("stopinsert")
   elseif mode:match("[vVsS]") then
     _, finish = selection.bounds()
-    vim.api.nvim_feedkeys(vim.keycode("<Esc>"), "x", false)
+    vim.api.nvim_feedkeys(vim.keycode("<C-\\><C-n>"), "x", false)
   end
 
   if vim.fn.getreg("/") == "" then

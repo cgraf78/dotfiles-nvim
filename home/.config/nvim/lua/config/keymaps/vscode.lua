@@ -15,9 +15,12 @@ local map = vim.keymap.set
 local selection_modes = selection.modes
 local select = selection.select
 local map_selection_command = selection.map_command
+local typing = selection.typing
+local typing_by_command = selection.typing_by_command
 
 find.setup()
 paste.setup()
+selection.setup()
 
 local function is_active_context(win, buf)
   return vim.api.nvim_win_is_valid(win)
@@ -118,7 +121,8 @@ end, { desc = "Save" })
 map("n", "<C-a>", select("ggVG"), { desc = "Select all" })
 map("x", "<C-a>", select("gg0oG$"), { desc = "Select all" })
 map("s", "<C-a>", "<Esc>" .. select("ggVG"), { desc = "Select all" })
-map("i", "<C-a>", select("<Esc>ggVG"), { desc = "Select all" })
+-- Whole lines, as in Normal mode: a character more or less at the end would be lost.
+map("i", "<C-a>", "<C-Home><C-\\><C-o>V<Cmd>silent! normal! G<CR><C-g>", { desc = "Select all" })
 
 -- Shift-arrow selection (character-wise)
 map("n", "<S-Left>", select("v<Left>"), { desc = "Select left" })
@@ -129,10 +133,10 @@ map(selection_modes, "<S-Left>", "<Left>", { desc = "Extend left" })
 map(selection_modes, "<S-Right>", "<Right>", { desc = "Extend right" })
 map(selection_modes, "<S-Up>", "<Up>", { desc = "Extend up" })
 map(selection_modes, "<S-Down>", "<Down>", { desc = "Extend down" })
-map("i", "<S-Left>", select("<Esc>v<Left>"), { desc = "Select left" })
-map("i", "<S-Right>", select("<Esc>v<Right>"), { desc = "Select right" })
-map("i", "<S-Up>", select("<Esc>v<Up>"), { desc = "Select up" })
-map("i", "<S-Down>", select("<Esc>v<Down>"), { desc = "Select down" })
+map("i", "<S-Left>", typing("<Left>"), { desc = "Select left" })
+map("i", "<S-Right>", typing("<Right>"), { desc = "Select right" })
+map("i", "<S-Up>", typing("<Up>"), { desc = "Select up" })
+map("i", "<S-Down>", typing("<Down>"), { desc = "Select down" })
 
 -- Ctrl-arrow word navigation
 map("n", "<C-Left>", "b", { desc = "Word left" })
@@ -154,24 +158,24 @@ map("n", "<C-S-Left>", select("vb"), { desc = "Select word left" })
 map("n", "<C-S-Right>", select("ve"), { desc = "Select word right" })
 map_selection_command("<C-S-Left>", "b", { desc = "Extend word left" })
 map_selection_command("<C-S-Right>", "e", { desc = "Extend word right" })
-map("i", "<C-S-Left>", select("<Esc>vb"), { desc = "Select word left" })
-map("i", "<C-S-Right>", select("<Esc>ve"), { desc = "Select word right" })
+map("i", "<C-S-Left>", typing_by_command("b"), { desc = "Select word left" })
+map("i", "<C-S-Right>", typing_by_command("e"), { desc = "Select word right" })
 
 -- Shift-Home/End selection
 map("n", "<S-Home>", select("v<Home>"), { desc = "Select to line start" })
 map("n", "<S-End>", select("v<End>"), { desc = "Select to line end" })
 map(selection_modes, "<S-Home>", "<Home>", { desc = "Extend to line start" })
 map(selection_modes, "<S-End>", "<End>", { desc = "Extend to line end" })
-map("i", "<S-Home>", select("<Esc>v<Home>"), { desc = "Select to line start" })
-map("i", "<S-End>", select("<Esc>v<End>"), { desc = "Select to line end" })
+map("i", "<S-Home>", typing("<Home>"), { desc = "Select to line start" })
+map("i", "<S-End>", typing("<End>"), { desc = "Select to line end" })
 
 -- Shift-PageUp/Down selection
 map("n", "<S-PageUp>", select("v<PageUp>"), { desc = "Select page up" })
 map("n", "<S-PageDown>", select("v<PageDown>"), { desc = "Select page down" })
 map(selection_modes, "<S-PageUp>", "<PageUp>", { desc = "Extend page up" })
 map(selection_modes, "<S-PageDown>", "<PageDown>", { desc = "Extend page down" })
-map("i", "<S-PageUp>", select("<Esc>v<PageUp>"), { desc = "Select page up" })
-map("i", "<S-PageDown>", select("<Esc>v<PageDown>"), { desc = "Select page down" })
+map("i", "<S-PageUp>", typing("<PageUp>"), { desc = "Select page up" })
+map("i", "<S-PageDown>", typing("<PageDown>"), { desc = "Select page down" })
 
 -- Unmodified arrows in visual mode: clear selection and move.
 -- Vim's default keeps the selection alive, which is confusing for VSCode muscle memory.
@@ -221,7 +225,9 @@ local function on_selected_lines(command)
         trim, extend = "o" .. up .. "o", "o" .. extend .. "o"
       end
     end
-    return select_mode .. trim .. command .. extend .. select_mode
+    -- Silently: there is nothing above the first line, and an error would leave the
+    -- selection, and Insert mode if it began there.
+    return select_mode .. trim .. ":<C-u>silent! '<,'>" .. command .. extend .. select_mode
   end
 end
 
@@ -231,13 +237,13 @@ map("n", "<M-Down>", ":m .+1<cr>==", { desc = "Move line down" })
 map(
   selection_modes,
   "<M-Up>",
-  on_selected_lines(":m '<-2<cr>gv=gv"),
+  on_selected_lines("m '<-2<cr>gv=gv"),
   { expr = true, desc = "Move selection up" }
 )
 map(
   selection_modes,
   "<M-Down>",
-  on_selected_lines(":m '>+1<cr>gv=gv"),
+  on_selected_lines("m '>+1<cr>gv=gv"),
   { expr = true, desc = "Move selection down" }
 )
 map("n", "<M-S-Up>", ":t .-1<cr>", { desc = "Duplicate line up" })
@@ -245,13 +251,13 @@ map("n", "<M-S-Down>", ":t .<cr>", { desc = "Duplicate line down" })
 map(
   selection_modes,
   "<M-S-Up>",
-  on_selected_lines(":t '<-1<cr>gv"),
+  on_selected_lines("t '<-1<cr>gv"),
   { expr = true, desc = "Duplicate selection up" }
 )
 map(
   selection_modes,
   "<M-S-Down>",
-  on_selected_lines(":t '><cr>gv"),
+  on_selected_lines("t '><cr>gv"),
   { expr = true, desc = "Duplicate selection down" }
 )
 
@@ -308,8 +314,11 @@ end
 map({ "n", "i", "x", "s" }, "<C-.>", lsp.code_action, { desc = "Code action" })
 
 -- Indent/dedent selection with Tab/Shift-Tab (reselects after)
-map_selection_command("<Tab>", ">gv", { desc = "Indent selection" })
-map_selection_command("<S-Tab>", "<gv", { desc = "Dedent selection" })
+for key, command in pairs({ ["<Tab>"] = ">gv", ["<S-Tab>"] = "<gv" }) do
+  local desc = key == "<Tab>" and "Indent selection" or "Dedent selection"
+  map("x", key, command, { desc = desc })
+  map("s", key, select(selection.command(command)), { desc = desc })
+end
 
 -- Find
 map("n", "<C-f>", find.start_find, { expr = true, desc = "Find" })
