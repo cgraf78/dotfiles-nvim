@@ -1,0 +1,49 @@
+-- Moving and deleting as in VS Code. The mappings use `expr` and return keys: those that
+-- wait already then always come after them, in the same mode.
+
+local M = {}
+
+-- Whether going from the cursor's line to a neighbour, or within it, passes a wrapped row.
+local function is_wrapped(neighbour)
+  local line = vim.fn.line(".")
+  local first = math.max(math.min(line, line + neighbour), 1)
+  local last = math.min(math.max(line, line + neighbour), vim.fn.line("$"))
+  local height = vim.api.nvim_win_text_height(0, { start_row = first - 1, end_row = last - 1 })
+  return height.all > last - first + 1
+end
+
+-- Up and Down while typing. Lines that fit keep the plain key, with its undo and repeat.
+function M.row(key, by_row, neighbour)
+  return function()
+    if vim.wo.wrap and is_wrapped(neighbour) then
+      -- Silently: a move that fails, as in the last row of the file, would end a macro.
+      return "<C-\\><C-o><Cmd>silent! normal! " .. by_row .. "<CR>"
+    end
+    return key
+  end
+end
+
+-- The number of blanks before the text of the cursor's line, or 0 when the cursor is there
+-- already, or when there is no text.
+local function blanks_to_text()
+  local blanks = vim.api.nvim_get_current_line():match("^(%s*)%S")
+  return blanks and vim.fn.col(".") ~= #blanks + 1 and #blanks or 0
+end
+
+function M.home()
+  return blanks_to_text() == 0 and "<Home>" or "^"
+end
+
+function M.home_while_typing()
+  return "<Home>" .. ("<Right>"):rep(blanks_to_text())
+end
+
+-- Delete to the end of the word, with the blanks before it. In front of the line break,
+-- delete that. `de` would take the next word along after a word of one letter.
+function M.delete_word_right()
+  local rest = vim.api.nvim_get_current_line():sub(vim.fn.col("."))
+  local word = vim.fn.matchstr(rest, [[^\s*\%(\k\+\|\%(\k\@!\S\)\+\)\|^\s\+]])
+  return "<C-g>u" .. ("<Del>"):rep(math.max(vim.fn.strcharlen(word), 1))
+end
+
+return M

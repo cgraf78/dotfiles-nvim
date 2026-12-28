@@ -678,6 +678,83 @@ result=$(_nvim_vscode_keys '
 _assert_eq "move: at the end of the file and before a fold, only the moved line is cut" \
   'a1|b2|c3|e5| a1|b2|c3|e5| b2||c3|d4|e5' "$(tail -1 <<<"$result")"
 
+# Where the cursor is after the keys, and what they leave of the line. A letter typed last
+# shows the place, and that Insert mode goes on.
+result=$(_nvim_vscode_keys '
+  vim.o.columns = 40
+  vim.o.wrap = true
+  local wide = ("word "):rep(20)
+  local after = {}
+  local function press(line, col, keys, text)
+    vim.api.nvim_feedkeys(vim.keycode("<Esc>"), "xt", false)
+    local lines = { wide, "next line", text or "  one.two x y", "   ", "" }
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, lines)
+    vim.bo.undolevels = vim.bo.undolevels
+    vim.api.nvim_win_set_cursor(0, { line, col - 1 })
+    vim.cmd("redraw")
+    vim.api.nvim_feedkeys(vim.keycode(keys), "xt", false)
+    local at = vim.api.nvim_win_get_cursor(0)
+    local shown = vim.api.nvim_buf_get_lines(0, line - 1, line, false)[1]
+    after[#after + 1] = at[1] .. ":" .. at[2] + 1 .. (line == 1 and "" or "[" .. shown .. "]")
+  end
+  local function group(name)
+    after[#after] = (after[#after] or "") .. "\n" .. name
+  end
+  press(1, 5, "i<Down>Z")
+  press(1, 5, "i<Down><Down><Down>Z")
+  press(2, 5, "i<Up>Z")
+  press(2, 9, "a<Up>Z")
+  press(2, 5, "i<Down>Z")
+  group("home")
+  press(3, 9, "i<Home>Z")
+  press(3, 9, "i<Home><Home>Z")
+  press(4, 2, "i<Home>Z")
+  press(5, 1, "i<Home>Z")
+  press(3, 9, "<Home>")
+  press(3, 9, "<Home><Home>")
+  press(4, 2, "<Home>")
+  press(3, 3, "3<Home>x")
+  press(3, 9, "<S-Right><Home>")
+  group("left")
+  press(3, 10, "i<C-BS>Z")
+  press(3, 10, "iAB<C-BS><Esc>u")
+  press(2, 1, "i<C-BS>")
+  vim.fn.setreg("\"", "kept")
+  group("right")
+  press(3, 3, "i<C-Del>Z")
+  press(3, 6, "i<C-Del>Z")
+  press(3, 11, "i<C-Del>Z")
+  press(3, 10, "i<C-Del>Z")
+  press(3, 3, "iAB<C-Del><Esc>u")
+  press(3, 1, "i<C-Del>Z", "cafe\204\129s now")
+  press(2, 9, "a<C-Del>Z")
+  group("a macro, and register " .. vim.fn.getreg("\""))
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, { wide, "b" })
+  vim.fn.setreg("q", vim.keycode("i<Up>Z<Esc>"))
+  vim.cmd("normal! gg0w")
+  vim.cmd("normal 1@q")
+  print("\n" .. table.concat(after, " ") .. " " .. vim.fn.mode() .. vim.fn.line(".") .. ":" .. vim.fn.col(".")
+    .. " " .. vim.api.nvim_get_current_line():sub(1, 10))
+')
+_assert_eq "moving: rows, first text, and words while typing" "\
+1:45 2:5 1:85[next line] 1:90[next line] 3:5[next line]
+home 3:3[  Zone.two x y] 3:1[Z  one.two x y] 4:1[Z   ] 5:1[Z] 3:3[  one.two x y] 3:1[  one.two x y]\
+ 4:1[   ] 3:1[ one.two x y] 3:3[  one.two x y]
+left 3:7[  one.Z x y] 3:12[  one.twoAB x y] 1:100[  one.two x y]
+right 3:3[  Z.two x y] 3:6[  oneZtwo x y] 3:11[  one.two Z y] 3:10[  one.twoZ y] 3:5[  ABone.two x y]\
+ 3:1[Z now] 2:10[next lineZ  one.two x y]
+a macro, and register kept n1:6 word Zword" "$(tail -5 <<<"$result")"
+
+# The input line of a picker is a prompt buffer, where Ctrl-W begins a window command.
+result=$(_nvim_vscode_keys '
+  vim.cmd("new")
+  vim.bo.buftype = "prompt"
+  vim.api.nvim_feedkeys(vim.keycode("ione two<C-BS>Z"), "xt", false)
+  print("\n" .. vim.api.nvim_get_current_line() .. " " .. vim.fn.winnr("$"))
+')
+_assert_eq "moving: Ctrl-Backspace takes a word in a picker, too" "% one Z 2" \
+  "$(tail -1 <<<"$result")"
+
 # What Shift-F3, Shift-F8, and Shift-F12 are in tmux.
 result=$(_nvim_vscode_keys '
   for _, pair in ipairs({ "<S-F3> <F15>", "<S-F8> <F20>", "<S-F12> <F24>" }) do

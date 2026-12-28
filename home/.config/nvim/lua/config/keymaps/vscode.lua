@@ -8,6 +8,7 @@ local find = require("config.keymaps.vscode.find")
 local replace = require("config.keymaps.vscode.replace")
 local functions = require("config.keymaps.vscode.functions")
 local lsp = require("config.keymaps.vscode.lsp")
+local moving = require("config.keymaps.vscode.moving")
 local paste = require("config.keymaps.vscode.paste")
 
 local map = vim.keymap.set
@@ -139,6 +140,15 @@ map("n", "<C-Right>", "w", { desc = "Word right" })
 map("i", "<C-Left>", "<C-o>b", { desc = "Word left" })
 map("i", "<C-Right>", "<C-o>w", { desc = "Word right" })
 
+-- Wrapped lines and words while typing. In Normal mode, LazyVim's Up and Down go by row.
+map("i", "<Up>", moving.row("<Up>", "gk", -1), { expr = true, desc = "Row up" })
+map("i", "<Down>", moving.row("<Down>", "gj", 1), { expr = true, desc = "Row down" })
+map("n", "<Home>", moving.home, { expr = true, desc = "First text, then line start" })
+map("i", "<Home>", moving.home_while_typing, { expr = true, desc = "First text, then line start" })
+-- With Shift, as Ctrl-W alone begins a window command in the prompt of a picker.
+map("i", "<C-BS>", "<C-g>u<C-S-w>", { desc = "Delete word left" })
+map("i", "<C-Del>", moving.delete_word_right, { expr = true, desc = "Delete word right" })
+
 -- Ctrl-Shift-arrow selection (word-wise)
 map("n", "<C-S-Left>", select("vb"), { desc = "Select word left" })
 map("n", "<C-S-Right>", select("ve"), { desc = "Select word right" })
@@ -169,7 +179,9 @@ map(selection_modes, "<Left>", "<Esc><Left>", { desc = "Clear selection, move le
 map(selection_modes, "<Right>", "<Esc><Right>", { desc = "Clear selection, move right" })
 map(selection_modes, "<Up>", "<Esc><Up>", { desc = "Clear selection, move up" })
 map(selection_modes, "<Down>", "<Esc><Down>", { desc = "Clear selection, move down" })
-map(selection_modes, "<Home>", "<Esc><Home>", { desc = "Clear selection, move to line start" })
+map(selection_modes, "<Home>", function()
+  return "<Esc>" .. moving.home()
+end, { expr = true, desc = "Clear selection, move to first text, then line start" })
 map(selection_modes, "<End>", "<Esc><End>", { desc = "Clear selection, move to line end" })
 map(selection_modes, "<PageUp>", "<Esc><PageUp>", { desc = "Clear selection, page up" })
 map(selection_modes, "<PageDown>", "<Esc><PageDown>", { desc = "Clear selection, page down" })
