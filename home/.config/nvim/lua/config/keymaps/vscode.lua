@@ -352,21 +352,12 @@ map("i", "<C-f>", find.start_insert_find, { expr = true, desc = "Find" })
 map("c", "<CR>", find.accept_find, { expr = true, desc = "Accept find" })
 
 -- Replace. Ctrl-H stays reserved for left-pane navigation, and Ctrl-Shift-H
--- stays free for the host OS/window manager.
+-- stays free for the host OS/window manager. Over a Shift or mouse selection, Space is text
+-- that replaces it, and a mapping that begins with Space would make it wait: only after `v`.
 map("n", "<leader>sr", replace.in_current_file, { desc = "Replace in file" })
-map(
-  selection_modes,
-  "<leader>sr",
-  replace.selection_in_current_file,
-  { desc = "Replace selection in file" }
-)
+map("x", "<leader>sr", replace.selection_in_current_file, { desc = "Replace selection in file" })
 map("n", "<leader>sR", replace.in_workspace, { desc = "Replace in files" })
-map(
-  selection_modes,
-  "<leader>sR",
-  replace.selection_in_workspace,
-  { desc = "Replace selection in files" }
-)
+map("x", "<leader>sR", replace.selection_in_workspace, { desc = "Replace selection in files" })
 
 -- Find next/prev. Keep both the repository's Ctrl-G vocabulary and VS Code's
 -- F3 aliases so focus changes do not change what Ctrl-G means.
