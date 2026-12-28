@@ -28,52 +28,56 @@ end
 map({ "n", "i", "x", "s" }, "<C-z>", "<cmd>undo<cr>", { desc = "Undo" })
 map({ "n", "i", "x", "s" }, "<C-y>", "<cmd>redo<cr>", { desc = "Redo" })
 
-local function save_buffer(resume_insert)
-  local function save_path(path)
-    if vim.fn.isabsolutepath(path) == 1 then
-      return path
-    end
-    return vim.fs.joinpath(vim.fn.expand("~"), path)
+-- Write the buffer. A mapping would show the reason of a failure only as the cut-off trace
+-- of a Lua error, so say it.
+local function write(path)
+  local ok, err =
+    pcall(vim.cmd, { cmd = "write", args = path and { path } or nil, mods = { silent = true } })
+  if not ok then
+    err = tostring(err)
+    vim.notify(err:match("E%d+:.*") or err, vim.log.levels.ERROR, { title = "Not saved" })
   end
+end
 
-  local function finish(use_feedkeys)
-    if resume_insert then
-      if use_feedkeys then
-        -- A named save is still inside the key mapping, so feed the same
-        -- append command as the original insert-mode mapping.
-        vim.api.nvim_feedkeys("a", "n", false)
-      else
-        -- UI input callbacks return after the mapping has finished.
-        vim.cmd("startinsert")
-      end
-    end
-  end
+local save_as = vim.api.nvim_create_namespace("dotfiles_save_as")
 
-  if vim.api.nvim_buf_get_name(0) == "" then
-    local win = vim.api.nvim_get_current_win()
-    local buf = vim.api.nvim_get_current_buf()
-    vim.ui.input({ prompt = "Save as: ", completion = "file" }, function(path)
-      -- Input callbacks can run after a buffer switch, a split, or a close.
-      -- Never write or resume Insert mode in whichever editor is active then.
-      if not is_active_context(win, buf) then
-        return
-      end
-      if path and path ~= "" then
-        local target = save_path(path)
-        vim.cmd({
-          cmd = "write",
-          args = { target },
-          mods = { silent = true },
-        })
-        vim.api.nvim_buf_set_name(0, target)
-      end
-      finish(false)
-    end)
+-- Saving does not leave Insert mode: coming back would have to guess the cursor from the
+-- one that Normal mode allows, and a prompt would open in Normal mode.
+local function save_buffer()
+  if vim.api.nvim_buf_get_name(0) ~= "" then
+    write()
     return
   end
 
-  vim.cmd("silent write")
-  finish(true)
+  local win = vim.api.nvim_get_current_win()
+  local buf = vim.api.nvim_get_current_buf()
+  local resume = ({ i = "startinsert", R = "startreplace" })[vim.fn.mode()]
+  -- A mark, because formatting can move the text.
+  local cursor = vim.api.nvim_win_get_cursor(win)
+  local mark = vim.api.nvim_buf_set_extmark(buf, save_as, cursor[1] - 1, cursor[2], {})
+  vim.ui.input({ prompt = "Save as: ", completion = "file" }, function(path)
+    -- Input callbacks can run after a buffer switch, a split, or a close.
+    -- Never write or resume Insert mode in whichever editor is active then.
+    if not is_active_context(win, buf) then
+      if vim.api.nvim_buf_is_valid(buf) then
+        vim.api.nvim_buf_del_extmark(buf, save_as, mark)
+      end
+      return
+    end
+    if path and path ~= "" then
+      -- This also names the buffer. Naming it once more would make the next save ask
+      -- whether to overwrite the file.
+      write(vim.fn.isabsolutepath(path) == 1 and path or vim.fs.joinpath(vim.fn.expand("~"), path))
+    end
+    if resume then
+      -- The prompt has ended the mode.
+      local row, col = unpack(vim.api.nvim_buf_get_extmark_by_id(buf, save_as, mark, {}))
+      local line = vim.api.nvim_buf_get_lines(buf, row, row + 1, false)[1]
+      vim.api.nvim_win_set_cursor(win, { row + 1, col })
+      vim.cmd(resume .. (col >= #line and "!" or ""))
+    end
+    vim.api.nvim_buf_del_extmark(buf, save_as, mark)
+  end)
 end
 
 -- Save
@@ -93,9 +97,10 @@ map("n", "<C-n>", function()
   vim.api.nvim_set_current_buf(buffer)
 end, { desc = "New buffer" })
 map({ "n", "x", "s" }, "<C-s>", save_buffer, { desc = "Save" })
+-- `<C-g>u` ends the undo step, as leaving Insert mode did.
 map("i", "<C-s>", function()
-  vim.cmd("stopinsert")
-  save_buffer(true)
+  vim.api.nvim_feedkeys(vim.keycode("<C-g>u"), "n", false)
+  save_buffer()
 end, { desc = "Save" })
 
 -- Select all
@@ -163,15 +168,57 @@ map(selection_modes, "<C-Right>", "<Esc>w", { desc = "Clear selection, word righ
 map(selection_modes, "<C-Up>", "<Esc>[m", { desc = "Clear selection, previous function" })
 map(selection_modes, "<C-Down>", "<Esc>]m", { desc = "Clear selection, next function" })
 
+-- Run an Ex command on the selected lines, and select them again. A selection of whole
+-- lines ends at the start of the next line, which has nothing selected: leave that out.
+local function on_selected_lines(command)
+  return function()
+    local start, finish = selection.bounds()
+    local mode = vim.fn.mode()
+    local select_mode = mode:match("[sS]") and "<C-g>" or ""
+    local trim, extend = "", ""
+    if mode:match("[vs]") and finish.line > start.line and finish.col == 1 then
+      -- Afterwards the line break is selected again, unless the last line has moved up to
+      -- the end of the file.
+      extend = "<Cmd>silent! normal! j0<CR>"
+      if vim.fn.line(".") == finish.line then
+        trim = "k$"
+      else
+        trim, extend = "ok$o", "o" .. extend .. "o"
+      end
+    end
+    return select_mode .. trim .. command .. extend .. select_mode
+  end
+end
+
 -- Move / duplicate lines (Alt-Up/Down, Alt-Shift-Up/Down)
 map("n", "<M-Up>", ":m .-2<cr>==", { desc = "Move line up" })
 map("n", "<M-Down>", ":m .+1<cr>==", { desc = "Move line down" })
-map_selection_command("<M-Up>", ":m '<-2<cr>gv=gv", { desc = "Move selection up" })
-map_selection_command("<M-Down>", ":m '>+1<cr>gv=gv", { desc = "Move selection down" })
+map(
+  selection_modes,
+  "<M-Up>",
+  on_selected_lines(":m '<-2<cr>gv=gv"),
+  { expr = true, desc = "Move selection up" }
+)
+map(
+  selection_modes,
+  "<M-Down>",
+  on_selected_lines(":m '>+1<cr>gv=gv"),
+  { expr = true, desc = "Move selection down" }
+)
 map("n", "<M-S-Up>", ":t .-1<cr>", { desc = "Duplicate line up" })
 map("n", "<M-S-Down>", ":t .<cr>", { desc = "Duplicate line down" })
-map_selection_command("<M-S-Up>", ":t '<-1<cr>gv", { desc = "Duplicate selection up" })
-map_selection_command("<M-S-Down>", ":t '><cr>gv", { desc = "Duplicate selection down" })
+map(
+  selection_modes,
+  "<M-S-Up>",
+  on_selected_lines(":t '<-1<cr>gv"),
+  { expr = true, desc = "Duplicate selection up" }
+)
+map(
+  selection_modes,
+  "<M-S-Down>",
+  on_selected_lines(":t '><cr>gv"),
+  { expr = true, desc = "Duplicate selection down" }
+)
 
 -- Copy/cut/paste.
 -- C-c uses `ygv<Esc>` instead of plain `y` to keep cursor position after copy.
@@ -197,7 +244,10 @@ map_selection_command("<C-S-Down>", "]m", { desc = "Extend to next function" })
 -- LSP aliases
 map({ "n", "i", "x", "s" }, "<F2>", lsp.rename_symbol, { desc = "Rename symbol" })
 map({ "n", "i", "x", "s" }, "<F12>", lsp.go_to_definition, { desc = "Go to definition" })
-map({ "n", "i", "x", "s" }, "<S-F12>", lsp.find_references, { desc = "Find references" })
+-- tmux and xterm-style terminfo report Shift-F12 as F24, Shift-F3 as F15, and Shift-F8 as F20.
+for _, key in ipairs({ "<S-F12>", "<F24>" }) do
+  map({ "n", "i", "x", "s" }, key, lsp.find_references, { desc = "Find references" })
+end
 map({ "n", "i", "x", "s" }, "<C-.>", lsp.code_action, { desc = "Code action" })
 
 -- Indent/dedent selection with Tab/Shift-Tab (reselects after)
@@ -234,9 +284,13 @@ map({ "n", "x", "s" }, "<C-S-g>", find.select_previous_search, { desc = "Find pr
 map("i", "<C-g>", find.select_next_search_from_insert, { nowait = true, desc = "Find next" })
 map("i", "<C-S-g>", find.select_previous_search_from_insert, { nowait = true, desc = "Find prev" })
 map({ "n", "x", "s" }, "<F3>", find.select_next_search, { desc = "Find next" })
-map({ "n", "x", "s" }, "<S-F3>", find.select_previous_search, { desc = "Find prev" })
+for _, key in ipairs({ "<S-F3>", "<F15>" }) do
+  map({ "n", "x", "s" }, key, find.select_previous_search, { desc = "Find prev" })
+end
 map("i", "<F3>", find.select_next_search_from_insert, { nowait = true, desc = "Find next" })
-map("i", "<S-F3>", find.select_previous_search_from_insert, { nowait = true, desc = "Find prev" })
+for _, key in ipairs({ "<S-F3>", "<F15>" }) do
+  map("i", key, find.select_previous_search_from_insert, { nowait = true, desc = "Find prev" })
+end
 
 local function show_diagnostic(_, bufnr)
   vim.diagnostic.open_float({ bufnr = bufnr, scope = "cursor", focus = false })
@@ -255,9 +309,11 @@ end
 map("n", "<F8>", function()
   jump_diagnostic(1)
 end, { desc = "Next diagnostic" })
-map("n", "<S-F8>", function()
-  jump_diagnostic(-1)
-end, { desc = "Previous diagnostic" })
+for _, key in ipairs({ "<S-F8>", "<F20>" }) do
+  map("n", key, function()
+    jump_diagnostic(-1)
+  end, { desc = "Previous diagnostic" })
+end
 map("n", "<C-S-m>", "<cmd>Trouble diagnostics toggle<cr>", { desc = "Problems" })
 
 -- Toggle comment (Ctrl-/). Legacy terminal protocols encode the physical chord
