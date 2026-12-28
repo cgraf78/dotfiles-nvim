@@ -1069,6 +1069,48 @@ paste ab_cd_ef|oneZ ab_cd_ef|gh_ij|oneZ ab_oneZd_ef|gh_ij|kl>ab_cd_ef|gh_ij|klP 
  ab_one|twoZd_ef|gh_ij|kl>ab_cd_ef|gh_ij|klP ab_one|twoZ|gh_ij|kl>ab_cd_ef|gh_ij|klP\
  ab_one|tZd_ef|gh_ij|kl>ab_cd_ef|gh_ij|klP ab_one|tZ|gh_ij|kl>ab_cd_ef|gh_ij|klP" "$result"
 
+# What was copied stays, unless a key copies: what is in the clipboard, and the line. After `v` and `V`, everything is as in Vim.
+result=$(_nvim_vscode_keys '
+  local after = {}
+  local function press(keys)
+    vim.api.nvim_feedkeys(vim.keycode("<Esc><Esc>"), "xt", false)
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { "AB CD", "EF" })
+    vim.api.nvim_win_set_cursor(0, { 1, 0 })
+    vim.fn.setreg("\"", "KEPT")
+    vim.api.nvim_feedkeys(vim.keycode(keys), "xt", false)
+    after[#after + 1] = vim.trim(vim.fn.getreg("\"")) .. ":" .. vim.api.nvim_get_current_line():gsub(" ", "_")
+  end
+  local function group(name)
+    after[#after] = (after[#after] or "") .. "\n" .. name
+  end
+  group("shift")
+  for _, key in ipairs({ "x", "d", "y", "c", "s", "<BS>", "<Del>", "<C-v>", "<C-x>", "<C-c>" }) do
+    press("<S-Right>" .. key)
+  end
+  group("others")
+  press("ghx")
+  press("<C-S-Right>x")
+  press("<S-Right><C-S-Right>x")
+  press("<S-Right><C-S-Right><BS>")
+  press("<S-Down><M-Down>x")
+  press("<S-Right>x<Esc>:let @0 = @0<CR><S-Right>y")
+  group("visual")
+  for _, key in ipairs({ "x", "d", "y", "cz", "sz", "<BS>", "<Del>", "<C-v>", "<C-x>", "<C-c>" }) do
+    press("vl" .. key)
+  end
+  group("lines")
+  for _, key in ipairs({ "d", "y", "<Del>" }) do
+    press("V" .. key)
+  end
+  print("\n" .. table.concat(after, " "))
+')
+_assert_eq "clipboard: only copying and cutting change it after a Shift or mouse selection" "\
+KEPT:xB_CD KEPT:dB_CD KEPT:yB_CD KEPT:cB_CD KEPT:sB_CD KEPT:B_CD KEPT:B_CD KEPT:KEPTB_CD\
+ A:B_CD A:AB_CD
+others KEPT:xB_CD KEPT:x_CD KEPT:x KEPT: KEPT:x KEPT:yB_CD
+visual A:B_CD A:B_CD A:AB_CD A:zB_CD A:zB_CD A:B_CD A:B_CD KEPT:KEPTB_CD A:B_CD A:AB_CD
+lines AB CD:EF AB CD:AB_CD AB CD:EF" "$(tail -4 <<<"$result")"
+
 # What Shift-F3, Shift-F8, and Shift-F12 are in tmux.
 result=$(_nvim_vscode_keys '
   for _, pair in ipairs({ "<S-F3> <F15>", "<S-F8> <F20>", "<S-F12> <F24>" }) do

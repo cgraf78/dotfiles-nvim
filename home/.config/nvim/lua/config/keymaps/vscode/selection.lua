@@ -60,8 +60,26 @@ local function join_undo_of_replacing()
   })
 end
 
+-- What a letter replaces in Select mode would go to the clipboard, over what was copied.
+-- `<C-r>_` tells Select mode to drop it, but only until the next command, so say it each
+-- time that Select mode begins. The key does nothing if the mode has gone by then.
+local function keep_clipboard()
+  local drop = "<Plug>(dot-drop-replaced-text)"
+  vim.keymap.set("s", drop, "<C-r>_")
+  vim.keymap.set({ "n", "x", "i", "o", "c", "t" }, drop, "<Nop>")
+  drop = vim.keycode(drop)
+  vim.api.nvim_create_autocmd("ModeChanged", {
+    group = vim.api.nvim_create_augroup("dot_vscode_clipboard", { clear = true }),
+    pattern = "*:[sS\19]",
+    callback = function()
+      vim.api.nvim_feedkeys(drop, "mi", false)
+    end,
+  })
+end
+
 function M.setup()
   join_undo_of_replacing()
+  keep_clipboard()
 end
 
 -- Printable keys are intentionally left to Select mode so typing replaces the

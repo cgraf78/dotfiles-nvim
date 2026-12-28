@@ -265,8 +265,12 @@ map(
 -- C-c uses `ygv<Esc>` instead of plain `y` to keep cursor position after copy.
 map_selection_command("<C-c>", "ygv<Esc>", { desc = "Copy selection" })
 map_selection_command("<C-x>", "d", { desc = "Cut selection" })
-map_selection_command("<Del>", "d", { desc = "Delete selection" })
-map_selection_command("<BS>", "d", { desc = "Delete selection" })
+-- After `v`, Delete is `d`, which copies. A selection made with Shift or the mouse is deleted
+-- without that, as in VS Code.
+for _, key in ipairs({ "<Del>", "<BS>" }) do
+  map("x", key, "d", { desc = "Delete selection" })
+  map("s", key, selection.command('"_d'), { desc = "Delete selection" })
+end
 -- `P` pastes before cursor (VSCode inserts at cursor, not after it).
 map("n", "<C-v>", "P", { desc = "Paste at cursor" })
 map_selection_command("<C-v>", "P", { desc = "Paste at cursor" })
