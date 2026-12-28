@@ -21,9 +21,10 @@ echo v0.12.2 >~/.config/nvim/keep-version
 ```
 
 A Mac with Santa may refuse a new version until you approve it. `dot update` then
-warns with its SHA-256, and the version before goes on. After the approval, the next
-update without an open editor starts the new version. Where there is no version
-before, as on a new Mac, start `nvim`: Santa asks then.
+warns with its SHA-256, and the version before goes on. Run `dot update` in a terminal
+to get Santa's window, and approve the version there. The next update without an open
+editor starts the new version. An update from cron never opens that window.
+Where there is no version before, as on a new Mac, starting `nvim` opens it, too.
 
 To change the version of all hosts, run `tools/pin-neovim`, which writes the lock
 file for the latest release, or for the version it is given. Give the lock file a

@@ -10,8 +10,10 @@ links it at `$(shdeps_install_dir)/neovim/neovim/bin/nvim`.
 A Mac with Santa refuses a program that nobody has approved, and shows a dialog. So
 both hooks and `dot doctor` ask Santa before they start a version (`start.sh`). A
 refused one stays in its folder until it is approved, and the version before goes on.
-Without one, the launcher starts the refused one, so that Santa asks the user. When
-Santa gives no answer, no update starts a program or replaces the version in use.
+An update that the user runs in a terminal starts the refused one once, because only a
+start makes Santa show its window; `santa.sh` of the base repository does that. Without
+a version before, the launcher starts the refused one, too. When Santa gives no answer,
+no update starts a program or replaces the version in use.
 
 ## What the checksums in `neovim-build.lock` prove
 
