@@ -339,10 +339,10 @@ end
 map({ "n", "i", "x", "s" }, "<C-.>", lsp.code_action, { desc = "Code action" })
 
 -- Indent/dedent selection with Tab/Shift-Tab (reselects after)
-for key, command in pairs({ ["<Tab>"] = ">gv", ["<S-Tab>"] = "<gv" }) do
+for key, command in pairs({ ["<Tab>"] = ">", ["<S-Tab>"] = "<" }) do
   local desc = key == "<Tab>" and "Indent selection" or "Dedent selection"
-  map("x", key, command, { desc = desc })
-  map("s", key, select(selection.command(command)), { desc = desc })
+  map("x", key, command .. "gv", { desc = desc })
+  map("s", key, selection.indent(command), { desc = desc })
 end
 
 -- Find
