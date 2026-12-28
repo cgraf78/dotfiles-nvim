@@ -530,7 +530,7 @@ LUA
       "LazyVim needs Neovim $_DR_NVIM_MIN_VERSION or newer; startup probe skipped"
   elif [[ -n $stale_lock ]]; then
     _dr_warn "stale Lazy update lock" \
-      "$(dot_doctor_display_path "$stale_lock"); nvim waits on it at every start; remove it unless an update is running"
+      "$(dot_doctor_display_path "$stale_lock"); its update has ended or been killed; remove it unless an update is running"
   elif ((updating)); then
     _dr_skip "nvim startup probe" "a scheduled Lazy plugin update is running"
   elif ((absent)); then

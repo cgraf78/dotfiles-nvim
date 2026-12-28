@@ -35,6 +35,21 @@ vim.opt.swapfile = false
 -- Here rather than in autocmds.lua, which can load after the first file.
 require("config.private-files").setup()
 
+-- A language server that stops takes its messages with it. The tab line, Trouble, and
+-- Checkrun's findings would then be drawn again, for a screen that is about to go: with
+-- many messages, that took 0.2 of the 0.3 seconds that quitting took. This has to come
+-- before the handlers that wait at exit, which plugins add later.
+vim.api.nvim_create_autocmd("VimLeavePre", {
+  group = vim.api.nvim_create_augroup("config_quiet_exit", { clear = true }),
+  callback = function()
+    vim.opt.eventignore:append({ "DiagnosticChanged", "LspDetach" })
+    -- The tab line also draws once for every file and server, without an event.
+    if package.loaded["vim.diagnostic"] then
+      vim.diagnostic.handlers = {}
+    end
+  end,
+})
+
 -- These providers are only needed for old-style remote plugins and direct
 -- `:python3`/`:ruby`/`:perl` host commands. Current plugins use Lua, LSPs, or
 -- explicit external CLIs instead, so skip provider probing and health noise.
