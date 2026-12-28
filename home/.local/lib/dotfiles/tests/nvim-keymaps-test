@@ -637,7 +637,7 @@ _assert_eq "move: Alt with an arrow takes the lines that are selected, and keeps
 result=$(_nvim_vscode_keys '
   local after = {}
   for _, case in ipairs({ "2 <S-Down><M-Down><C-x>", "3 <S-Up><M-Up><C-x>", "2 <S-Down><M-Down><M-Down>",
-    "4 <S-Down><M-Down>", "4 <S-Down><M-S-Down><C-x>" }) do
+    "4 <S-Down><M-Down>", "4 <S-Down><M-S-Down><C-x>", "2 vj2<M-Down>" }) do
     local line, keys = case:match("(%d) (.*)")
     vim.api.nvim_feedkeys(vim.keycode("<Esc>"), "xt", false)
     vim.api.nvim_buf_set_lines(0, 0, -1, false, { "a", "b", "c", "d", "e" })
@@ -648,7 +648,24 @@ result=$(_nvim_vscode_keys '
   print("\n" .. table.concat(after, " "))
 ')
 _assert_eq "move: a line break that was selected still is" \
-  'a|c|d|e a|c|d|e a|c|d|b|e a|b|c|e|d a|b|c|d|e' "$(tail -1 <<<"$result")"
+  'a|c|d|e a|c|d|e a|c|d|b|e a|b|c|e|d a|b|c|d|e a|c|b|d|e' "$(tail -1 <<<"$result")"
+
+# There is no line break to select at the end of the file, and a closed fold after it would
+# be selected, and cut, as a whole.
+result=$(_nvim_vscode_keys '
+  local after = {}
+  for _, case in ipairs({ { 4, "<S-Down><M-Down>" }, { 5, "<S-Up><M-Down>" }, { 1, "<S-Down><M-Down>", "3,4fold" } }) do
+    vim.api.nvim_feedkeys(vim.keycode("<Esc>"), "xt", false)
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { "a1", "b2", "c3", "d4", "e5" })
+    vim.cmd(case[3] or "")
+    vim.api.nvim_win_set_cursor(0, { case[1], 0 })
+    vim.api.nvim_feedkeys(vim.keycode(case[2] .. "<C-x>"), "xt", false)
+    after[#after + 1] = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "|")
+  end
+  print("\n" .. table.concat(after, " "))
+')
+_assert_eq "move: at the end of the file and before a fold, only the moved line is cut" \
+  'a1|b2|c3|e5| a1|b2|c3|e5| b2||c3|d4|e5' "$(tail -1 <<<"$result")"
 
 # What Shift-F3, Shift-F8, and Shift-F12 are in tmux.
 result=$(_nvim_vscode_keys '
@@ -1035,6 +1052,12 @@ _assert_eq "save: insert Ctrl-S goes on at the same text when the file is format
       vim.api.nvim_buf_set_text(0, 0, 4, 0, 4, { " " })
       vim.api.nvim_buf_set_text(0, 0, 3, 0, 3, { " " })
       vim.api.nvim_buf_set_text(0, 0, 1, 0, 1, { " " })
+    end })
+  ')"
+_assert_eq "save: insert Ctrl-S goes on at the end when formatting removes the line of the cursor" \
+  $'iii\nx = 1X' "$(_save_as_while_typing "ix = 1<CR>" '
+    vim.api.nvim_create_autocmd("BufWritePre", { once = true, callback = function()
+      vim.api.nvim_buf_set_lines(0, 1, 2, false, {})
     end })
   ')"
 

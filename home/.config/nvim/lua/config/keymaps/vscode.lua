@@ -74,6 +74,12 @@ local function save_buffer()
       -- The prompt has ended the mode.
       local row, col = unpack(vim.api.nvim_buf_get_extmark_by_id(buf, save_as, mark, {}))
       local line = vim.api.nvim_buf_get_lines(buf, row, row + 1, false)[1]
+      if not line then
+        -- Formatting has removed the last line, and the mark is behind the text.
+        row = vim.api.nvim_buf_line_count(buf) - 1
+        line = vim.api.nvim_buf_get_lines(buf, row, row + 1, false)[1]
+        col = #line
+      end
       vim.api.nvim_win_set_cursor(win, { row + 1, col })
       vim.cmd(resume .. (col >= #line and "!" or ""))
     end
@@ -187,14 +193,17 @@ local function on_selected_lines(command)
     local mode = vim.fn.mode()
     local select_mode = mode:match("[sS]") and "<C-g>" or ""
     local trim, extend = "", ""
+    -- Not typed, so that a count does not go to it.
+    local up = "<Cmd>normal! k$<CR>"
     if mode:match("[vs]") and finish.line > start.line and finish.col == 1 then
-      -- Afterwards the line break is selected again, unless the last line has moved up to
-      -- the end of the file.
-      extend = "<Cmd>silent! normal! j0<CR>"
+      -- Afterwards the line break is selected again, except at the end of the file, and
+      -- before a closed fold, which would be selected as a whole.
+      extend = "<Cmd>if line('.') < line('$') && foldclosed(line('.') + 1) < 0"
+        .. " <Bar> exe 'normal! j0' <Bar> endif<CR>"
       if vim.fn.line(".") == finish.line then
-        trim = "k$"
+        trim = up
       else
-        trim, extend = "ok$o", "o" .. extend .. "o"
+        trim, extend = "o" .. up .. "o", "o" .. extend .. "o"
       end
     end
     return select_mode .. trim .. command .. extend .. select_mode
