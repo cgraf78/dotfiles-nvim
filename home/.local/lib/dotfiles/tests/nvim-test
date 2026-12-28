@@ -801,6 +801,91 @@ result=$(XDG_STATE_HOME="$nvim_lock_state" XDG_DATA_HOME="$nvim_lock_data" _nvim
 ')
 _assert_eq "Lazy update lock: updater itself does not wait on its lock" $'true\n1' "$result"
 
+nvim_lock_state=$(_tmpdir)
+nvim_lock_data=$(_tmpdir)
+result=$(XDG_STATE_HOME="$nvim_lock_state" XDG_DATA_HOME="$nvim_lock_data" _nvim_lua '
+  local lock = require("config.lazy-update-lock")
+  local path = lock.path()
+  vim.fn.mkdir(path, "p")
+  local wait = vim.wait
+  vim.wait = function(_, condition)
+    return condition()
+  end
+  local function await(owner)
+    vim.fn.writefile({ owner, "start\tMon Dec 28 10:00:00 2026", "token\t1.2.3" }, path .. "/owner")
+    return lock.await()
+  end
+  print(await("pid\t" .. vim.uv.os_getpid()))
+  -- No system has so many processes.
+  print(await("pid\t2147483000"))
+  print(await("pid\tx"))
+  vim.wait = wait
+')
+_assert_eq "Lazy update lock: startup goes on when the update was killed" \
+  $'false\ntrue\nfalse' "$result"
+
+# ---------------------------------------------------------------------------
+# Tests: exit
+# ---------------------------------------------------------------------------
+
+echo ""
+echo "=== nvim: exit ==="
+
+result=$(_nvim_lua '
+  dofile(vim.env.DOT_TEST_SOURCE_HOME .. "/.config/nvim/lua/config/options.lua")
+  local drawn = 0
+  vim.api.nvim_create_autocmd({ "DiagnosticChanged", "LspDetach" }, {
+    callback = function()
+      drawn = drawn + 1
+    end,
+  })
+  local function change()
+    vim.diagnostic.set(1, 0, { { lnum = 0, col = 0, message = "message" } })
+    vim.api.nvim_exec_autocmds("LspDetach", { data = { client_id = 1 } })
+    return drawn
+  end
+  print(change())
+  vim.api.nvim_create_autocmd("VimLeavePre", {
+    callback = function()
+      print(change())
+    end,
+  })
+')
+_assert_eq "exit: messages of stopping language servers are not drawn again" $'2\n2' "$result"
+
+# The tab line is such a handler.
+result=$(_nvim_lua '
+  dofile(vim.env.DOT_TEST_SOURCE_HOME .. "/.config/nvim/lua/config/options.lua")
+  local drawn = 0
+  local function count()
+    drawn = drawn + 1
+  end
+  vim.diagnostic.handlers.test = { show = count, hide = count }
+  local function change()
+    vim.diagnostic.set(1, 0, { { lnum = 0, col = 0, message = "message" } })
+    vim.diagnostic.reset(1, 0)
+    return drawn
+  end
+  local before = change()
+  print(before > 0)
+  vim.api.nvim_create_autocmd("VimLeavePre", {
+    callback = function()
+      print(change() == before)
+    end,
+  })
+')
+_assert_eq "exit: nor by handlers of messages" $'true\ntrue' "$result"
+
+result=$(_nvim_lua '
+  dofile(vim.env.DOT_TEST_SOURCE_HOME .. "/.config/nvim/lua/config/options.lua")
+  vim.api.nvim_create_autocmd("VimLeavePre", {
+    callback = function()
+      print(package.loaded["vim.diagnostic"] == nil)
+    end,
+  })
+')
+_assert_eq "exit: code for messages is not loaded for this" true "$result"
+
 # ---------------------------------------------------------------------------
 # Tests: editor plugin keymaps
 # ---------------------------------------------------------------------------

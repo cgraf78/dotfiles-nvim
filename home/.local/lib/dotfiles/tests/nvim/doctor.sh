@@ -711,7 +711,7 @@ vim.fn.mkdir(vim.fn.stdpath("state") .. "/written", "p")'
   _nvim_doctor_case "$case_dir"
   record=$(_nvim_doctor_record "stale Lazy update lock")
   case $record in
-    $'warn\t'*'/data/nvim/lazy/lazy.nvim.update.lock; nvim waits on it at every start; remove it unless an update is running')
+    $'warn\t'*'/data/nvim/lazy/lazy.nvim.update.lock; its update has ended or been killed; remove it unless an update is running')
       _pass "nvim doctor startup: warns about a stale Lazy update lock"
       ;;
     *) _fail "nvim doctor startup: warns about a stale Lazy update lock (got '$record')" ;;
