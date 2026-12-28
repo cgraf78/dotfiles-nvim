@@ -8,6 +8,62 @@ function M.select(rhs)
   return rhs .. "<C-g>"
 end
 
+-- A selection that begins while typing. `<C-\><C-o>` leaves the cursor where it is, and
+-- Neovim itself goes back to Insert mode when the selection ends, also after a mapping
+-- that does more. A motion that fails, as at the start of the file, drops the keys after
+-- it, so Select mode comes first.
+function M.typing(motion)
+  return "<C-\\><C-o>v<C-g>" .. motion
+end
+
+-- The same with a Normal-mode command, which Select mode would take as text.
+function M.typing_by_command(motion)
+  return "<C-\\><C-o>v<Cmd>silent! normal! " .. motion .. "<CR><C-g>"
+end
+
+-- Whether Neovim goes back to Insert mode when the selection ends. It shows that only in
+-- Normal mode, so end the selection for a moment.
+function M.is_typing()
+  local select_again = "normal! gv" .. (vim.fn.mode():match("[sS\19]") and "\7" or "")
+  vim.cmd("normal! \27")
+  local is_typing = vim.api.nvim_get_mode().mode == "niI"
+  vim.cmd(select_again)
+  return is_typing
+end
+
+-- Typing over a selection that began while typing is a deletion and an insertion for
+-- Neovim. One undo takes both back.
+local function join_undo_of_replacing()
+  local group = vim.api.nvim_create_augroup("dot_vscode_selection", { clear = true })
+  local typed = vim.api.nvim_create_namespace("dot_vscode_selection")
+  local before
+  vim.api.nvim_create_autocmd("ModeChanged", {
+    group = group,
+    pattern = "*:[sS\19]",
+    callback = function()
+      before = vim.b.changedtick
+    end,
+  })
+  -- Deleting and cutting go through Visual mode, and stay a step of their own.
+  vim.api.nvim_create_autocmd("ModeChanged", {
+    group = group,
+    pattern = "[sS\19]:niI",
+    callback = function()
+      if vim.b.changedtick ~= before then
+        -- Reading the key again, now for Insert mode, ends the undo step: join after that.
+        vim.on_key(function()
+          vim.on_key(nil, typed)
+          pcall(vim.cmd.undojoin)
+        end, typed)
+      end
+    end,
+  })
+end
+
+function M.setup()
+  join_undo_of_replacing()
+end
+
 -- Printable keys are intentionally left to Select mode so typing replaces the
 -- selection. Command-style mappings need a one-command escape through Visual
 -- mode; otherwise rhs text like `d`, `P`, or `gc` is inserted literally.

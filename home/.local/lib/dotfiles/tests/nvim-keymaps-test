@@ -909,6 +909,165 @@ result=$(_nvim_vscode_keys '
 ')
 _assert_eq "moving: Ctrl-Backspace takes a word in a picker, too" "% one Z 2" \
   "$(tail -1 <<<"$result")"
+# A selection that begins while typing: where it begins, what replaces it, and that every
+# way out of it goes on typing. The last letter shows the place. In a second Neovim,
+# because Insert mode comes back only with keys that are typed.
+result=$(_nvim_lua '
+  local child = vim.fn.jobstart(
+    { vim.v.progpath, "--embed", "--headless", "-u", "NONE", "-i", "NONE", "-n" },
+    { rpc = true }
+  )
+  local function lua(code, ...)
+    return vim.rpcrequest(child, "nvim_exec_lua", code, { ... })
+  end
+  lua([[
+    package.path = ...
+    vim.o.selection = "exclusive"
+    require("config.keymaps.vscode")
+  ]], package.path)
+  local function text()
+    return table.concat(vim.rpcrequest(child, "nvim_buf_get_lines", 0, 0, -1, false), "|")
+  end
+  local function wait(what, is_done)
+    if not vim.wait(5000, is_done, 2) then
+      print("no " .. what .. ": " .. lua("return vim.fn.mode(1)") .. " " .. text())
+      vim.fn.jobstop(child)
+      vim.cmd("qall!")
+    end
+  end
+  local function input(keys, mode)
+    vim.rpcrequest(child, "nvim_input", keys)
+    wait("mode " .. mode .. " after " .. keys, function()
+      return lua("return vim.fn.mode()"):find(mode) ~= nil
+    end)
+  end
+  local function begin(line, col, keys)
+    input("<Esc><Esc>", "n")
+    lua([[
+      vim.api.nvim_buf_set_lines(0, 0, -1, false, { "ab cd ef", "gh ij", "kl" })
+      vim.bo.undolevels = vim.bo.undolevels
+      vim.api.nvim_win_set_cursor(0, { ... })
+      vim.fn.setreg("\"", "P")
+    ]], line, col - 1)
+    input("i", "i")
+    input(keys, "[sSV]")
+  end
+  local after = {}
+  local function finish()
+    input("Z", "i")
+    wait("letter", function()
+      return text():find("Z") ~= nil
+    end)
+    after[#after + 1] = text():gsub(" ", "_")
+  end
+  local function press(line, col, keys, last)
+    begin(line, col, keys)
+    if last then
+      input(last, "[isS]")
+    end
+    finish()
+  end
+  local function group(name)
+    after[#after] = (after[#after] or "") .. "\n" .. name
+  end
+  group("begins")
+  for _, key in ipairs({ "Right", "Left", "C-S-Right", "C-S-Left", "End", "Home", "Down" }) do
+    press(1, 4, (key:match("^C") and "<" or "<S-") .. key .. ">")
+  end
+  press(2, 2, "<S-Up>")
+  press(2, 2, "<C-a>")
+  group("ends")
+  for _, key in ipairs({ "Left", "Right", "Up", "Down", "Home", "End", "C-Left", "C-Right", "Esc", "C-c", "BS",
+    "Del", "C-x", "C-v" }) do
+    press(2, 2, "<S-Right><S-Right>", "<" .. key .. ">")
+  end
+  group("borders")
+  press(1, 1, "<S-Left>")
+  press(1, 1, "<C-S-Left>")
+  press(1, 1, "<S-Up>")
+  press(3, 1, "<S-Down>")
+  press(1, 2, "<S-Right>", "<M-Up>")
+  press(3, 2, "<S-Right>", "<M-Down>")
+  group("lines")
+  press(1, 2, "<S-Right>", "<M-Down>")
+  press(1, 2, "<S-Right>", "<M-S-Down>")
+  press(1, 2, "<S-Right>", "<Tab>")
+  press(1, 2, "<S-Right>", "<S-Tab>")
+
+  -- One undo takes back what was typed or pasted over a selection, with what it replaced.
+  -- What is typed after a paste is a step of its own.
+  local function undo(steps)
+    input("<Esc>", "n")
+    input(("u"):rep(steps), "n")
+    wait("undo", function()
+      return text() == "ab cd ef|gh ij|kl"
+    end)
+    after[#after] = after[#after] .. ">" .. text():gsub(" ", "_")
+  end
+  -- Everything, with its last line break.
+  press(2, 2, "<C-a>", "<Tab>")
+  press(2, 2, "<C-a>", "<C-c>")
+  after[#after] = after[#after] .. ">" .. vim.inspect(lua("return vim.fn.getreg(\"\\\"\")"))
+  -- These end in Normal mode, or with a match selected.
+  lua("vim.fn.setreg(\"/\", \"i\")")
+  press(1, 1, "<S-Right><S-Right>", "<F3>")
+  begin(1, 1, "<S-Right><S-Right>")
+  input("<C-f>", "c")
+  input("<CR>", "[ns]")
+  after[#after + 1] = lua("return vim.fn.mode() .. vim.fn.line(\".\")")
+  group("undo")
+  press(1, 4, "<S-Right>")
+  undo(1)
+  press(1, 4, "<S-Left>", "<CR>")
+  undo(1)
+  press(1, 4, "<S-Right>", "<BS>")
+  undo(2)
+  group("paste")
+  begin(3, 1, "<C-o>Vk")
+  vim.rpcrequest(child, "nvim_paste", "one", true, -1)
+  input("", "i")
+  finish()
+  begin(3, 1, "<C-o>V")
+  vim.rpcrequest(child, "nvim_paste", "one", true, -1)
+  input("", "i")
+  finish()
+  input("<Esc>u", "n")
+  wait("undo of the letter alone", function()
+    return text() == "ab cd ef|gh ij|one"
+  end)
+  for _, pieces in ipairs({ { "one" }, { "one\ntwo" }, { "on", "e\nt", "" } }) do
+    for _, keys in ipairs({ "<S-Right>", "<S-End>" }) do
+      begin(1, 4, keys)
+      for i, piece in ipairs(pieces) do
+        local phase = #pieces == 1 and -1 or i
+        vim.rpcrequest(child, "nvim_paste", piece, true, phase)
+      end
+      input("", "i")
+      finish()
+      undo(2)
+      after[#after] = after[#after] .. lua("return vim.fn.getreg(\"\\\"\")")
+    end
+  end
+  print(table.concat(after, " "))
+  vim.fn.jobstop(child)
+')
+tab=$'\t'
+_assert_eq "typing: a Shift selection begins at the cursor, and every way out goes on typing" "\
+ab_Zd_ef|gh_ij|kl abZcd_ef|gh_ij|kl ab_Z_ef|gh_ij|kl Zcd_ef|gh_ij|kl ab_Z|gh_ij|kl\
+ Zcd_ef|gh_ij|kl ab_Zij|kl aZh_ij|kl Z
+ends ab_cd_ef|ghZ_ij|kl ab_cd_ef|gh_iZj|kl ab_Zcd_ef|gh_ij|kl ab_cd_ef|gh_ij|klZ\
+ ab_cd_ef|Zgh_ij|kl ab_cd_ef|gh_ijZ|kl ab_cd_ef|Zgh_ij|kl ab_cd_ef|gh_ij|Zkl\
+ ab_cd_ef|gh_Zij|kl ab_cd_ef|gh_Zij|kl ab_cd_ef|gZij|kl ab_cd_ef|gZij|kl ab_cd_ef|gZij|kl\
+ ab_cd_ef|gPZij|kl
+borders Zb_cd_ef|gh_ij|kl Zb_cd_ef|gh_ij|kl Zb_cd_ef|gh_ij|kl ab_cd_ef|gh_ij|Zl\
+ aZ_cd_ef|gh_ij|kl ab_cd_ef|gh_ij|kZ
+lines gh_ij|aZ_cd_ef|kl aZ_cd_ef|ab_cd_ef|gh_ij|kl ${tab}Zb_cd_ef|gh_ij|kl aZ_cd_ef|gh_ij|kl\
+ Z ab_cd_ef|gh_ij|Zkl>\"ab cd ef\ngh ij\nkl\n\" ab_cd_ef|gh_Zj|kl s1
+undo ab_Zd_ef|gh_ij|kl>ab_cd_ef|gh_ij|kl ab|Zcd_ef|gh_ij|kl>ab_cd_ef|gh_ij|kl\
+ ab_Zd_ef|gh_ij|kl>ab_cd_ef|gh_ij|kl
+paste ab_cd_ef|oneZ ab_cd_ef|gh_ij|oneZ ab_oneZd_ef|gh_ij|kl>ab_cd_ef|gh_ij|klP ab_oneZ|gh_ij|kl>ab_cd_ef|gh_ij|klP\
+ ab_one|twoZd_ef|gh_ij|kl>ab_cd_ef|gh_ij|klP ab_one|twoZ|gh_ij|kl>ab_cd_ef|gh_ij|klP\
+ ab_one|tZd_ef|gh_ij|kl>ab_cd_ef|gh_ij|klP ab_one|tZ|gh_ij|kl>ab_cd_ef|gh_ij|klP" "$result"
 
 # What Shift-F3, Shift-F8, and Shift-F12 are in tmux.
 result=$(_nvim_vscode_keys '
@@ -1393,7 +1552,7 @@ result=$(_nvim_lua '
     config = { cmd_name = "IncRename" },
   }
   vim.api.nvim_feedkeys = function(keys, mode)
-    keys = keys:gsub("\27", "<Esc>")
+    keys = keys:gsub("\28\14", "<C-\\><C-n>")
     print("feedkeys:" .. keys .. ":" .. tostring(mode))
   end
 
@@ -1406,7 +1565,7 @@ result=$(_nvim_lua '
 
   vim.fn.maparg("<F2>", "x", false, true).callback()
 ')
-expected="$(printf 'feedkeys:<Esc>:x\nfeedkeys::IncRename renameTarget:n')"
+expected="$(printf 'feedkeys:<C-\\><C-n>:x\nfeedkeys::IncRename renameTarget:n')"
 _assert_eq "lsp aliases: visual rename clears selection before inc-rename prompt" "$expected" "$result"
 
 result=$(_nvim_lua '

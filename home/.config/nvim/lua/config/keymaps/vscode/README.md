@@ -23,6 +23,10 @@ Keep modules focused by user workflow:
 - `paste.lua` owns paste-mode integration.
 - `selection.lua` owns the shared selection helpers.
 
+A Shift selection that begins in Insert mode uses `selection.typing()`. Neovim then
+goes back to Insert mode by itself when the selection ends. A mapping that must end in
+Normal mode has to say `<C-\><C-n>`, because `<Esc>` goes back, too.
+
 When a mapping must differ across normal, insert, visual, and select modes,
 document the reason near the mapping. Most bugs in this area are mode-specific.
 
