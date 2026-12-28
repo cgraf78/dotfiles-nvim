@@ -30,6 +30,9 @@ Ctrl-F find, and F2/F12 LSP aliases:
 - While typing, Up and Down go by screen row in wrapped lines, Home goes to the
   first text and then to the line start, and Ctrl-Backspace and Ctrl-Delete
   take a word.
+- Deleting or typing over a selection made with Shift or the mouse leaves the
+  clipboard alone; Ctrl-X and Ctrl-C fill it, as do `y`, `d`, and the like after
+  `v` and `V`.
 
 Higher overlays add their own mappings through the extension points above; the
 dev overlay's Lazygit mapping is one.
