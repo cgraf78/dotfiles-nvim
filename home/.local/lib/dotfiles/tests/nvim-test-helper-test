@@ -74,9 +74,14 @@ _assert_eq "clean start: a suite that root starts is left alone" started \
 printf '#!/bin/sh\nexit 1\n' >"$started/setpriv"
 _assert_eq "clean start: a suite starts where setpriv is refused" started \
   "$(start_as 1000)"
+# A runner with a PATH of its own must not leave setpriv out: look for it by path too.
+works=0
+for setpriv in setpriv /usr/bin/setpriv; do
+  if "$setpriv" --no-new-privs env >/dev/null 2>&1; then works=1; fi
+done
 if ((EUID == 0)); then
   : # Nothing changes for root.
-elif setpriv --no-new-privs env >/dev/null 2>&1 && grep -q '^NoNewPrivs:' "/proc/$$/status"; then
+elif ((works)) && grep -q '^NoNewPrivs:' "/proc/$$/status"; then
   _assert_eq "clean start: this suite cannot gain privileges" 1 \
     "$(awk '$1 == "NoNewPrivs:" { print $2 }' "/proc/$$/status")"
 else
