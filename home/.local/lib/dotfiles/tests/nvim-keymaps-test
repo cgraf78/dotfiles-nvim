@@ -527,16 +527,22 @@ result=$(_nvim_lua '
       end
     end
   end
-  print(#found == 0 and "none" or table.concat(found, ", "))
-  print(vim.fn.maparg("<C-S-v>", "i", false, true).desc)
+  -- Older versions of Neovim lose the line break after a print when keys come after it.
+  local said = {}
+  local function say(text)
+    said[#said + 1] = text
+  end
+  say(#found == 0 and "none" or table.concat(found, ", "))
+  say(vim.fn.maparg("<C-S-v>", "i", false, true).desc)
 
   vim.api.nvim_buf_set_lines(0, 0, -1, false, { "a", "b", "c", "d", "e" })
   vim.api.nvim_win_set_cursor(0, { 1, 0 })
   vim.api.nvim_feedkeys("3J", "xt", false)
-  print(table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "|"))
-  print(table.concat(vim.api.nvim_win_get_cursor(0), ":") .. " z=" .. vim.fn.line("\47z"))
+  say(table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "|"))
+  say(table.concat(vim.api.nvim_win_get_cursor(0), ":") .. " z=" .. vim.fn.line("\47z"))
   vim.api.nvim_feedkeys("J", "xt", false)
-  print(table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "|"))
+  say(table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "|"))
+  print(table.concat(said, "\n"))
 ')
 _assert_eq "keys: no mapping makes Esc wait, and Ctrl-Shift-V opens the yank history" \
   $'none\nOpen Yank History' "$(head -2 <<<"$result")"
@@ -571,6 +577,7 @@ _assert_eq "keys: Ctrl-Y is left to redo by the completion plugin" "false" "$res
 # Neovim's own `]m` finds nothing in most languages. LazyVim's `]f` knows them, but does
 # nothing in the second buffer, whose language has no functions. The third has no parser.
 result=$(_nvim_vscode_keys '
+  local said = {}
   local text = { "class A {", "  void one() {", "  }", "  void two() {", "  }", "}" }
   local after = {}
   local function press(keys)
@@ -586,7 +593,7 @@ result=$(_nvim_vscode_keys '
     press("<C-S-Down>")
     press("<S-Right><C-S-Down>")
     press("<S-Right><C-Down>")
-    print(table.concat(after, " "))
+    said[#said + 1] = table.concat(after, " ")
     after = {}
   end
   vim.treesitter.query.get = function(language, name)
@@ -604,6 +611,7 @@ result=$(_nvim_vscode_keys '
     end
     press_all()
   end
+  print(table.concat(said, "\n"))
 ')
 _assert_eq "keys: Ctrl-Up and Ctrl-Down go to functions by syntax, or else by braces" \
   $'3 4 5 s1-3 s1-3 3\n1 2 4 s1-1 s1-1 1\n1 2 4 s1-1 s1-1 1' "$result"
@@ -711,11 +719,13 @@ _assert_eq "save: insert Ctrl-S saves and keeps accepting typed text" "$expected
 
 result=$(_nvim_vscode_keys "
   vim.cmd('edit ' .. vim.fn.fnameescape(vim.env.NVIM_CTRL_S_INSERT_FILE))
+  local lines = {}
   for _, keys in ipairs({ '0i<C-s>1', '03li<C-s>2', 'A<C-s>3' }) do
     vim.api.nvim_buf_set_lines(0, 0, -1, false, {'abcdef'})
     vim.api.nvim_feedkeys(vim.keycode(keys), 'xt', false)
-    print(vim.api.nvim_get_current_line())
+    lines[#lines + 1] = vim.api.nvim_get_current_line()
   end
+  print(table.concat(lines, '\n'))
 ")
 _assert_eq "save: insert Ctrl-S leaves the cursor where it was" $'1abcdef\nabc2def\nabcdef3' "$result"
 
