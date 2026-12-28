@@ -513,6 +513,187 @@ result=$(_nvim_vscode_keys '
 _assert_eq "paste: p loads Yanky on demand and keeps the register" \
   "yanky-put-before:a" "$result"
 
+# Neovim cannot tell such a sequence from the Esc key before it has waited for the next
+# key: Insert mode then ends late, and which-key opens instead of leaving Visual mode.
+result=$(_nvim_lua '
+  _G.LazyVim = { try = function(load) load() end, pick = {} }
+  package.loaded["config.termnav"] = { refresh_mappings = function() end }
+  require("config.keymaps")
+  local found = {}
+  for _, mode in ipairs({ "n", "x", "s", "i", "c", "o" }) do
+    for _, map in ipairs(vim.api.nvim_get_keymap(mode)) do
+      if map.lhsraw:match("^\27.") then
+        found[#found + 1] = mode .. " " .. map.lhs
+      end
+    end
+  end
+  -- Older versions of Neovim lose the line break after a print when keys come after it.
+  local said = {}
+  local function say(text)
+    said[#said + 1] = text
+  end
+  say(#found == 0 and "none" or table.concat(found, ", "))
+  say(vim.fn.maparg("<C-S-v>", "i", false, true).desc)
+
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, { "a", "b", "c", "d", "e" })
+  vim.api.nvim_win_set_cursor(0, { 1, 0 })
+  vim.api.nvim_feedkeys("3J", "xt", false)
+  say(table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "|"))
+  say(table.concat(vim.api.nvim_win_get_cursor(0), ":") .. " z=" .. vim.fn.line("\47z"))
+  vim.api.nvim_feedkeys("J", "xt", false)
+  say(table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "|"))
+  print(table.concat(said, "\n"))
+')
+_assert_eq "keys: no mapping makes Esc wait, and Ctrl-Shift-V opens the yank history" \
+  $'none\nOpen Yank History' "$(head -2 <<<"$result")"
+_assert_eq "keys: J takes a count, and leaves the cursor and the marks alone" \
+  $'a b c|d|e\n1:0 z=0\na b c d|e' "$(tail -n +3 <<<"$result")"
+
+result=$(_nvim_lua '
+  _G.LazyVim = { try = function() end, pick = {} }
+  package.loaded["config.termnav"] = { refresh_mappings = function() end }
+  require("config.keymaps")
+  local lines = { "a", "b", "c" }
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, lines)
+  -- A macro with a count that is too high ends with the last line.
+  vim.fn.setreg("q", "A," .. vim.keycode("<Esc>") .. "J")
+  vim.api.nvim_win_set_cursor(0, { 1, 0 })
+  pcall(vim.cmd, "normal 9@q")
+  local joined = vim.api.nvim_get_current_line()
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, lines)
+  vim.api.nvim_win_set_cursor(0, { 1, 0 })
+  vim.bo.modifiable = false
+  local _, err = pcall(vim.cmd, "normal J")
+  print(joined .. "\n" .. (tostring(err):match("E%d+") or "no reason"))
+')
+_assert_eq "keys: a J that fails ends a macro, and says why" $'a, b, c,\nE21' "$result"
+
+# The completion plugin would take Ctrl-Y in Insert mode, and redo would do nothing there.
+result=$(_nvim_lua '
+  for _, spec in ipairs(dofile(vim.env.NVIM_TEST_LUA_DIR .. "/plugins/vscode-keymaps.lua")) do
+    if spec[1] == "saghen/blink.cmp" then
+      print(spec.opts.keymap["<C-y>"])
+    end
+  end
+')
+_assert_eq "keys: Ctrl-Y is left to redo by the completion plugin" "false" "$result"
+# Neovim's own `]m` finds nothing in most languages. LazyVim's `]f` knows them, but does
+# nothing in the second buffer, whose language has no functions. The third has no parser.
+result=$(_nvim_vscode_keys '
+  local said = {}
+  local text = { "class A {", "  void one() {", "  }", "  void two() {", "  }", "}" }
+  local after = {}
+  local function press(keys)
+    vim.api.nvim_feedkeys(vim.keycode("<Esc>gg0"), "xt", false)
+    vim.api.nvim_feedkeys(vim.keycode(keys), "xt", false)
+    local other = vim.fn.mode() ~= "n" and vim.fn.mode() .. vim.fn.line("v") .. "-" or ""
+    after[#after + 1] = other .. vim.fn.line(".")
+  end
+  local function press_all()
+    press("<C-Down>")
+    press("2<C-Down>")
+    press("G<C-Up>")
+    press("<C-S-Down>")
+    press("<S-Right><C-S-Down>")
+    press("<S-Right><C-Down>")
+    said[#said + 1] = table.concat(after, " ")
+    after = {}
+  end
+  vim.treesitter.query.get = function(language, name)
+    assert(name == "textobjects")
+    return { captures = { "class.outer", language == "functional" and "function.outer" or nil } }
+  end
+  for _, language in ipairs({ "functional", "data", "none" }) do
+    vim.cmd("new")
+    vim.bo.filetype = language
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, text)
+    for key, line in pairs(language ~= "none" and { ["]f"] = 3, ["[f"] = 5 } or {}) do
+      vim.keymap.set({ "n", "x", "o" }, key, function()
+        vim.api.nvim_win_set_cursor(0, { line + vim.v.count1 - 1, 0 })
+      end, { buffer = true })
+    end
+    press_all()
+  end
+  print(table.concat(said, "\n"))
+')
+_assert_eq "keys: Ctrl-Up and Ctrl-Down go to functions by syntax, or else by braces" \
+  $'3 4 5 s1-3 s1-3 3\n1 2 4 s1-1 s1-1 1\n1 2 4 s1-1 s1-1 1' "$result"
+
+# Selecting a line with Shift-Down ends at the start of the next one, which stays.
+result=$(_nvim_vscode_keys '
+  local after = {}
+  local function press(line, keys)
+    -- The last one left its selection.
+    vim.api.nvim_feedkeys(vim.keycode("<Esc>"), "xt", false)
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { "a", "b", "c", "d", "e" })
+    vim.api.nvim_win_set_cursor(0, { line, 0 })
+    vim.api.nvim_feedkeys(vim.keycode(keys), "xt", false)
+    after[#after + 1] = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "")
+  end
+  press(2, "<S-Down><M-Down>")
+  press(2, "<S-Down><M-Up>")
+  press(3, "<S-Up><M-Down>")
+  press(2, "<S-Down><M-S-Down>")
+  press(2, "<S-Down><S-Down><M-Down>")
+  press(2, "V<M-Down>")
+  press(2, "<S-End><M-Down>")
+  press(2, "<S-Down><M-Down>X")
+  -- The commands of the mappings are on the lines before.
+  print("\n" .. table.concat(after, " "))
+')
+_assert_eq "move: Alt with an arrow takes the lines that are selected, and keeps them selected" \
+  'acbde bacde acbde abbcde adbce acbde acbde acXde' "$(tail -1 <<<"$result")"
+
+# A line that was selected with its line break moves with it, and cutting leaves no empty one.
+result=$(_nvim_vscode_keys '
+  local after = {}
+  for _, case in ipairs({ "2 <S-Down><M-Down><C-x>", "3 <S-Up><M-Up><C-x>", "2 <S-Down><M-Down><M-Down>",
+    "4 <S-Down><M-Down>", "4 <S-Down><M-S-Down><C-x>", "2 vj2<M-Down>" }) do
+    local line, keys = case:match("(%d) (.*)")
+    vim.api.nvim_feedkeys(vim.keycode("<Esc>"), "xt", false)
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { "a", "b", "c", "d", "e" })
+    vim.api.nvim_win_set_cursor(0, { tonumber(line), 0 })
+    vim.api.nvim_feedkeys(vim.keycode(keys), "xt", false)
+    after[#after + 1] = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "|")
+  end
+  print("\n" .. table.concat(after, " "))
+')
+_assert_eq "move: a line break that was selected still is" \
+  'a|c|d|e a|c|d|e a|c|d|b|e a|b|c|e|d a|b|c|d|e a|c|b|d|e' "$(tail -1 <<<"$result")"
+
+# There is no line break to select at the end of the file, and a closed fold after it would
+# be selected, and cut, as a whole.
+result=$(_nvim_vscode_keys '
+  local after = {}
+  for _, case in ipairs({ { 4, "<S-Down><M-Down>" }, { 5, "<S-Up><M-Down>" }, { 1, "<S-Down><M-Down>", "3,4fold" } }) do
+    vim.api.nvim_feedkeys(vim.keycode("<Esc>"), "xt", false)
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { "a1", "b2", "c3", "d4", "e5" })
+    vim.cmd(case[3] or "")
+    vim.api.nvim_win_set_cursor(0, { case[1], 0 })
+    vim.api.nvim_feedkeys(vim.keycode(case[2] .. "<C-x>"), "xt", false)
+    after[#after + 1] = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "|")
+  end
+  print("\n" .. table.concat(after, " "))
+')
+_assert_eq "move: at the end of the file and before a fold, only the moved line is cut" \
+  'a1|b2|c3|e5| a1|b2|c3|e5| b2||c3|d4|e5' "$(tail -1 <<<"$result")"
+
+# What Shift-F3, Shift-F8, and Shift-F12 are in tmux.
+result=$(_nvim_vscode_keys '
+  for _, pair in ipairs({ "<S-F3> <F15>", "<S-F8> <F20>", "<S-F12> <F24>" }) do
+    local shifted, legacy = unpack(vim.split(pair, " "))
+    for _, mode in ipairs({ "n", "i", "x", "s" }) do
+      local one = vim.fn.maparg(shifted, mode, false, true)
+      local other = vim.fn.maparg(legacy, mode, false, true)
+      if one.desc ~= other.desc then
+        print(mode, shifted, one.desc, other.desc)
+      end
+    end
+  end
+  print("checked")
+')
+_assert_eq "keys: each shifted function key also works by its number in tmux" "checked" "$result"
+
 NVIM_CTRL_S_TMP=$(_tmpdir)
 NVIM_CTRL_S_FILE="$NVIM_CTRL_S_TMP/save.txt"
 export NVIM_CTRL_S_FILE
@@ -538,6 +719,79 @@ result=$(_nvim_vscode_keys "
 ")
 expected="$(printf 'Xabc\nabc')"
 _assert_eq "save: insert Ctrl-S saves and keeps accepting typed text" "$expected" "$result"
+
+result=$(_nvim_vscode_keys "
+  vim.cmd('edit ' .. vim.fn.fnameescape(vim.env.NVIM_CTRL_S_INSERT_FILE))
+  local lines = {}
+  for _, keys in ipairs({ '0i<C-s>1', '03li<C-s>2', 'A<C-s>3' }) do
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, {'abcdef'})
+    vim.api.nvim_feedkeys(vim.keycode(keys), 'xt', false)
+    lines[#lines + 1] = vim.api.nvim_get_current_line()
+  end
+  print(table.concat(lines, '\n'))
+")
+_assert_eq "save: insert Ctrl-S leaves the cursor where it was" $'1abcdef\nabc2def\nabcdef3' "$result"
+
+# Neovim says why a file was not written. The user has to see that, and not a trace.
+NVIM_CTRL_S_FAILED_FILE="$NVIM_CTRL_S_INSERT_TMP/missing/save.txt"
+export NVIM_CTRL_S_FAILED_FILE
+result=$(_nvim_vscode_keys "
+  local said = {}
+  vim.notify = function(text, level)
+    said[#said + 1] = tostring(level == vim.log.levels.ERROR) .. ' ' .. text
+  end
+  vim.cmd('edit ' .. vim.fn.fnameescape(vim.env.NVIM_CTRL_S_FAILED_FILE))
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, {'text'})
+  vim.api.nvim_feedkeys(vim.keycode('<C-s>'), 'xt', false)
+  print(#said .. ' ' .. (said[1] or ''):sub(1, 10) .. ' ' .. tostring(vim.bo.modified))
+")
+_assert_eq "save: Ctrl-S says why a file was not written" "1 true E212: true" "$result"
+
+result=$(_nvim_vscode_keys '
+  local function paste(text, pieces)
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { text })
+    vim.api.nvim_win_set_cursor(0, { 1, 0 })
+    vim.o.undolevels = vim.o.undolevels
+    for index, piece in ipairs(pieces) do
+      vim.paste(piece, index == 1 and 1 or index == #pieces and 3 or 2)
+    end
+    print(table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "|"))
+    vim.cmd("silent undo")
+    print(table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "|"))
+  end
+  paste("HEAD", { { "one", "t" }, { "wo" }, { "", "three" }, { "" } })
+  paste("", { { "one" }, { "", "two" }, { "" } })
+')
+_assert_eq "paste: a large paste goes before the cursor in one undo step" \
+  $'one|two|threeHEAD\nHEAD\none|two\n' "$result"$'\n'
+
+result=$(_nvim_vscode_keys '
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, { "HEAD" })
+  vim.api.nvim_win_set_cursor(0, { 1, 0 })
+  vim.paste({ "one", "t" }, 1)
+  vim.paste({ "wo" }, 2)
+  vim.paste({ "" }, 3)
+  local first, last = vim.api.nvim_buf_get_mark(0, "["), vim.api.nvim_buf_get_mark(0, "]")
+  print(table.concat(first, ":") .. " " .. table.concat(last, ":"))
+')
+_assert_eq "paste: the marks are around a large paste" "1:0 2:2" "$result"
+
+result=$(_nvim_vscode_keys '
+  local got = vim.fn.tempname()
+  vim.cmd.terminal("cat >" .. got)
+  -- Normal mode of a terminal.
+  local pieces = { "one\n", "two\n", "three\n" }
+  for index, piece in ipairs(pieces) do
+    vim.paste(vim.split(piece, "\n"), index)
+  end
+  local text
+  vim.wait(5000, function()
+    text = vim.fn.filereadable(got) == 1 and table.concat(vim.fn.readfile(got), "|") or ""
+    return text:find("three") ~= nil
+  end, 10)
+  print(text)
+')
+_assert_eq "paste: a large paste into a terminal reaches its program" "one|two|three" "$result"
 
 result=$(_nvim_vscode_keys '
   local initial = vim.api.nvim_get_current_buf()
@@ -745,6 +999,91 @@ result=$(_nvim_vscode_keys "
 ")
 expected="$(printf '%s\nabc' "$NVIM_CTRL_S_UNNAMED_INSERT_FILE")"
 _assert_eq_realpath_lines "save: insert Ctrl-S prompts and saves an unnamed buffer" "$expected" "$result"
+
+# The prompt opens in the mode of the editor, so that has to be Insert mode still: in
+# Normal mode the typed name would run as commands. A second Neovim takes the keys as a
+# user types them; a mapping that waits for an answer cannot be driven from within.
+# $1: the keys before Ctrl-S; the rest is Lua for the second Neovim.
+_save_as_while_typing() {
+  rm -f "$NVIM_CTRL_S_UNNAMED_INSERT_FILE"
+  SAVE_AS_KEYS=$1 SAVE_AS_LUA=${2-} _nvim_lua '
+  local child = vim.fn.jobstart(
+    { vim.v.progpath, "--embed", "--headless", "-u", "NONE", "-i", "NONE", "-n" },
+    { rpc = true }
+  )
+  local function lua(code, ...)
+    return vim.rpcrequest(child, "nvim_exec_lua", code, { ... })
+  end
+  local function type_keys(keys)
+    vim.rpcrequest(child, "nvim_input", keys)
+    -- The answer to a request comes after the keys before it.
+    lua("return 1")
+  end
+  lua([[
+    package.path = ...
+    vim.o.selection = "exclusive"
+    require("config.keymaps.vscode")
+    vim.ui.input = function(_, callback)
+      _G.prompt_mode, _G.answer = vim.fn.mode(), callback
+    end
+  ]], package.path)
+  lua(vim.env.SAVE_AS_LUA or "")
+  type_keys(vim.env.SAVE_AS_KEYS .. "<C-s>")
+  vim.wait(1000, function()
+    return lua("return _G.answer ~= nil")
+  end, 10)
+  -- What a prompt does: it takes the keys in a window of its own, and closes it.
+  lua([[
+    _G.at_prompt = vim.fn.mode()
+    vim.cmd("stopinsert")
+  ]])
+  vim.wait(1000, function()
+    return lua("return vim.fn.mode()") == "n"
+  end, 10)
+  lua("_G.answer(...)", vim.env.NVIM_CTRL_S_UNNAMED_INSERT_FILE)
+  vim.wait(1000, function()
+    return lua("return vim.fn.mode() == _G.prompt_mode")
+  end, 10)
+  type_keys("X<C-s>")
+  local text
+  vim.wait(1000, function()
+    text = table.concat(vim.fn.readfile(vim.env.NVIM_CTRL_S_UNNAMED_INSERT_FILE), "|")
+    return text:find("X") ~= nil
+  end, 10)
+  print(lua("return _G.prompt_mode .. _G.at_prompt .. vim.fn.mode()"))
+  print(text)
+  vim.fn.jobstop(child)
+'
+}
+_assert_eq "save: insert Ctrl-S names a buffer, goes on typing, and saves again without a question" \
+  $'iii\nabXc' "$(_save_as_while_typing "iabc<Left>")"
+# The editor is busy while it saves, so that the Esc waits already. The undo step that
+# Ctrl-S ends must not become an undo after that Esc.
+result=$(_nvim_vscode_keys "
+  vim.cmd('edit ' .. vim.fn.fnameescape(vim.env.NVIM_CTRL_S_INSERT_FILE))
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, {'old'})
+  vim.api.nvim_feedkeys(vim.keycode('A new<C-s><C-s><Esc>'), 'xt', false)
+  local typed, mode = vim.api.nvim_get_current_line(), vim.fn.mode()
+  vim.cmd('silent undo')
+  print(typed .. '|' .. mode .. '|' .. vim.api.nvim_get_current_line())
+")
+_assert_eq "save: Esc right after insert Ctrl-S keeps what was typed" "old new|n|old" "$result"
+_assert_eq "save: Ctrl-S while replacing text goes on replacing" \
+  $'RRR\nxyXdef' "$(_save_as_while_typing "iabcdef<Esc>0Rxy")"
+_assert_eq "save: insert Ctrl-S goes on at the same text when the file is formatted" \
+  $'iii\n{ 1, 2 X}' "$(_save_as_while_typing "i{1,2}<Left>" '
+    vim.api.nvim_create_autocmd("BufWritePre", { once = true, callback = function()
+      vim.api.nvim_buf_set_text(0, 0, 4, 0, 4, { " " })
+      vim.api.nvim_buf_set_text(0, 0, 3, 0, 3, { " " })
+      vim.api.nvim_buf_set_text(0, 0, 1, 0, 1, { " " })
+    end })
+  ')"
+_assert_eq "save: insert Ctrl-S goes on at the end when formatting removes the line of the cursor" \
+  $'iii\nx = 1X' "$(_save_as_while_typing "ix = 1<CR>" '
+    vim.api.nvim_create_autocmd("BufWritePre", { once = true, callback = function()
+      vim.api.nvim_buf_set_lines(0, 1, 2, false, {})
+    end })
+  ')"
 
 result=$(_nvim_vscode_keys '
   package.loaded["grug-far"] = {
