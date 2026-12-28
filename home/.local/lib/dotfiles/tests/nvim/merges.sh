@@ -5,7 +5,7 @@ nvim_test_merges() {
   local nvim_home nvim_bin nvim_log nvim_state nvim_data nvim_lock
   local nvim_pgrep_state nvim_strict_status nvim_strict_pid
   local nvim_parent_pid nvim_defunct_pid nvim_defunct_state
-  local nvim_live_pid nvim_live_start public_api_log api_home
+  local nvim_live_pid nvim_live_start public_api_log api_home nvim_stopped
   # Most cases exercise the portable update path even when the suite itself is
   # running on Termux; the dedicated Android case sets PREFIX explicitly.
   # shellcheck disable=SC2034 # Read dynamically by Dot's platform matcher.
@@ -97,6 +97,30 @@ PGREP
     "$(cat "$nvim_log")"
   _assert_eq "nvim merge: releases its lock after updating" "no" \
     "$(test -d "$nvim_lock" && printf yes || printf no)"
+
+  mkdir "$nvim_home/stop"
+  # An update that ends the hook, as a signal from outside would.
+  cat >"$nvim_home/stop/nvim" <<'MOCK'
+#!/bin/sh
+case "$*" in
+*--headless*)
+  kill -TERM "$PPID"
+  sleep 1
+  ;;
+*) echo NVIM v0 ;;
+esac
+MOCK
+  chmod +x "$nvim_home/stop/nvim"
+  rm -f "$nvim_lock".* "${nvim_lock%.update.lock}.updated"
+  (
+    HOME="$nvim_home" XDG_STATE_HOME="$nvim_state" XDG_DATA_HOME="$nvim_data" \
+      PATH="$nvim_home/stop:$nvim_bin:$PATH" DOT_TEST_PGREP_STATUS=1 _run_nvim_merge_for_test
+  ) &
+  nvim_stopped=0
+  wait "$!" || nvim_stopped=$?
+  _assert_eq "nvim merge: an update that is stopped releases its lock" "143 no" \
+    "$nvim_stopped $([[ -e $nvim_lock ]] && printf yes || printf no)"
+  rm -rf "$nvim_lock"
 
   : >"$nvim_log"
   HOME="$nvim_home" XDG_STATE_HOME="$nvim_state" XDG_DATA_HOME="$nvim_data" \

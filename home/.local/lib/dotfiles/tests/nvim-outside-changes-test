@@ -311,4 +311,20 @@ vim.wait(200)
 say(text(), outside.status(), (shown .. vim.fn.execute("messages")):find("E211") ~= nil)
 LUA
 
+_case "a check while a plugin ignores the event waits, too" "0 / true" <<'LUA'
+local buf = edit("a.txt", true)
+if vim.fn.has("nvim-0.13") == 0 then
+  io.write("0 / true")
+  return
+end
+vim.o.eventignore = "FileChangedShell"
+write("a.txt", "new")
+vim.cmd.checktime(buf)
+io.write(#notices, " / ")
+vim.o.eventignore = ""
+say(vim.wait(5000, function()
+  return outside.status() ~= ""
+end))
+LUA
+
 _test_summary

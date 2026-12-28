@@ -2192,4 +2192,103 @@ _assert_eq "clipboard: UIs without a terminal, such as vscode-neovim, are left a
 _assert_eq "clipboard: autocmds.lua installs the provider" "1" \
   "$(grep -Fxc 'require("config.clipboard").setup()' "$DOT_TEST_SOURCE_HOME/.config/nvim/lua/config/autocmds.lua")"
 
+# ---------------------------------------------------------------------------
+# Tests: what starts the parts of the configuration
+# ---------------------------------------------------------------------------
+
+echo ""
+echo "=== nvim: parts ==="
+
+# Each module that `autocmds.lua` starts leaves a trace. An error in one stops all after it.
+result=$(_nvim_lua '
+  local termnav, hidden = 0, 0
+  package.loaded["config.termnav"] = { setup = function() termnav = termnav + 1 end }
+  package.loaded["config.hidden-lines"] = { setup = function() hidden = hidden + 1 end }
+  local edits, open = vim.lsp.util.apply_text_edits, vim.ui.open
+  require("config.autocmds")
+  vim.cmd("doautocmd FocusLost")
+  local lost = vim.wo.cursorline
+  vim.cmd("doautocmd FocusGained")
+  local messages = #vim.api.nvim_get_autocmds({ group = "dot_diagnostics" }) > 0
+  print(vim.lsp.util.apply_text_edits ~= edits, vim.ui.open ~= open, hidden, lost, vim.wo.cursorline, messages, termnav)
+')
+_assert_eq "autocmds: every module is started, and the focus moves the cursor line" \
+  "true true 1 false true true 1" "$(tr '\t' ' ' <<<"$result")"
+
+# The palette runs what a key does, also when that is another mapping.
+result=$(_nvim_lua '
+  local log, pick = {}
+  package.loaded["telescope.builtin"] = {}
+  package.loaded["telescope.config"] = { values = { generic_sorter = function() end } }
+  package.loaded["telescope.finders"] = { new_table = function(t) return t end }
+  package.loaded["telescope.actions"] = {
+    close = function() log[#log + 1] = "closed" end,
+    select_default = { replace = function(_, fn) pick = fn end },
+  }
+  local picked
+  package.loaded["telescope.actions.state"] = { get_selected_entry = function() return picked end }
+  package.loaded["telescope.pickers"] = {
+    new = function(_, opts)
+      return { find = function()
+        for _, e in ipairs(opts.finder.results) do
+          if e.lhs == "gX" then picked = { value = e } end
+        end
+        opts.attach_mappings(1)
+      end }
+    end,
+  }
+  vim.keymap.set("n", "<Plug>(run)", function() log[#log + 1] = "ran" end)
+  vim.keymap.set("n", "gX", "<Plug>(run)", { remap = true, desc = "Test" })
+  require("config.command-palette").open()
+  pick()
+  vim.wait(5000, function()
+    vim.api.nvim_feedkeys("", "x", false)
+    return #log > 1
+  end)
+  print(table.concat(log, ","))
+')
+_assert_eq "command palette: Enter closes it and then runs the chosen key" "closed,ran" "$result"
+
+result=$(_nvim_lua '
+  package.loaded["config.dot-runtime"] = { load_dep = function(_, path)
+    local pass = function(options) return options end
+    return path:find("navigation") and { new = pass } or { setup = pass }
+  end }
+  local context = require("config.termnav").setup()
+  vim.api.nvim_create_buf(true, false)
+  vim.api.nvim_create_buf(true, false)
+  vim.api.nvim_create_buf(false, true)
+  print(context.navigation.application.tab_count())
+')
+_assert_eq "termnav: only listed buffers count as tabs" "3" "$result"
+
+result=$(_nvim_lua '
+  vim.env.TMUX, vim.env.VSCODE_IPC_HOOK_CLI, vim.env.TERM_PROGRAM = nil, nil, nil
+  vim.g.remote_open_assume_remote = true
+  local log = {}
+  vim.fn.exepath = function() return "/termnav" end
+  vim.system = function() log[#log + 1] = "sent" return { wait = function() return { code = 0 } end } end
+  vim.ui.open = function() log[#log + 1] = "here" end
+  local remote = require("config.remote-open")
+  remote.setup()
+  remote.fallback(function() vim.ui.open("https://example.com/a") end)
+  vim.ui.open("https://example.com/b")
+  print(table.concat(log, ","))
+')
+_assert_eq "remote-open: links are sent again after a fallback" "here,sent" "$result"
+
+result=$(_nvim_lua '
+  local lua = vim.env.NVIM_TEST_LUA_DIR
+  package.loaded["config.private-files"] = { setup = function() end }
+  dofile(lua .. "/config/options.lua")
+  local order = {}
+  package.loaded["config.lazy-update-lock"] = { await = function() order[#order + 1] = "wait" return true end }
+  package.loaded["config.speed-log"] = { setup = function() order[#order + 1] = "log" end }
+  package.preload["config.lazy"] = function() order[#order + 1] = "plugins" return true end
+  dofile(lua .. "/../init.lua")
+  print(vim.o.selection .. " " .. vim.o.clipboard .. " " .. table.concat(order, ","))
+')
+_assert_eq "start: options of the keys, and the plugins wait for an update" \
+  "exclusive unnamedplus wait,log,plugins" "$result"
+
 _test_summary

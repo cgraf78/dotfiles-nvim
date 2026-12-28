@@ -565,7 +565,7 @@ _assert_exit() {
 
 _assert_file_missing() {
   local desc="$1" path="$2"
-  if [[ ! -f "$path" ]]; then
+  if [[ ! -e "$path" ]]; then
     _pass "$desc"
   else
     _fail "$desc (file should not exist: $path)"
