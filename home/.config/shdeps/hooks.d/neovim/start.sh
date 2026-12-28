@@ -23,6 +23,14 @@ _neovim_allowed() {
   esac
 }
 
+# Load what opens Santa's window, and the words about it, from the base repository, which
+# uses them for its own programs. Fail when that one is older and has none.
+_neovim_santa() {
+  # shellcheck source=/dev/null
+  declare -F _santa_advice >/dev/null || . "$HOME/.local/lib/dotfiles/santa.sh" 2>/dev/null || return
+  declare -F _santa_advice >/dev/null
+}
+
 # Whether program $1 starts, as version $2 if given. Executability alone is not
 # enough: a link can point to a package that is gone, and a build can be too new
 # for the system. Return 2 or 3 as _neovim_allowed does, without starting it.
@@ -45,6 +53,27 @@ _neovim_launched() {
       return
     fi
   done
+}
+
+# Set REPLY to the version in FOLDER that waits for its approval, or to nothing. Whoever
+# stays on one with keep-version needs only that. For all others it is PINNED, or the one
+# in use while nothing shows that PINNED can take its place. The Shdeps hook opens Santa's
+# window for it, and the merge hook names it, so both ask here. FOLDER PINNED
+_neovim_waiting() {
+  local version rc=0
+  version=$(_neovim_launched "$1")
+  REPLY=""
+  if [[ -z "$version" || "$version" == current ]]; then
+    version=$2
+    _neovim_runs "$1/$version/bin/nvim" "$version" || rc=$?
+    ((rc != 0)) || return 0
+    if ((rc != 2)); then
+      rc=0
+      version=$(readlink "$1/current") || return 0
+    fi
+  fi
+  ((rc)) || _neovim_allowed "$1/$version/bin/nvim" || rc=$?
+  ((rc != 2)) || REPLY=$version
 }
 
 # Whether `nvim` may start, for a program that starts it by itself. dotfiles-dev uses

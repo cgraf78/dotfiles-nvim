@@ -604,7 +604,7 @@ _dr_check_nvim() {
     return 0
   fi
   if ! _dr_nvim_allowed; then
-    _dr_warn "nvim may not start" "Santa refuses it or gives no answer; approve it, or name another version in ~/.config/nvim/keep-version"
+    _dr_warn "nvim may not start" "Santa refuses it or gives no answer; if it refuses, run dot update in a terminal and approve it in the Santa window, or name another version in ~/.config/nvim/keep-version"
     return 0
   fi
   # Read the version without an early-exiting pipeline: under the worker's

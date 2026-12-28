@@ -41,6 +41,7 @@ program	home/.local/lib/dotfiles/tests/nvim-versions-test
 program	home/.local/lib/dotfiles/tests/tmux-editor-test
 program	home/.local/lib/dotfiles/tests/nvim/clean-env.sh
 program	home/.local/lib/dotfiles/tests/nvim/doctor.sh
+program	home/.local/lib/dotfiles/tests/nvim/fake-santa.sh
 program	home/.local/lib/dotfiles/tests/nvim/helpers.sh
 program	home/.local/lib/dotfiles/tests/nvim/launchers.sh
 program	home/.local/lib/dotfiles/tests/nvim/load-merge-api.sh

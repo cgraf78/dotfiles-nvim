@@ -308,6 +308,72 @@ echo v0.2.0 >"$tools/refuse"
 _pin v0.2.0
 _assert_eq "neovim: a refused version is put beside the old one" "installed v0.2.0" "$(_converge)"
 _assert_eq "neovim: and waits there" "current v0.1.0 v0.2.0 " "$(_folders)"
+# In an update that the user runs in a terminal, santa.sh opens Santa's window. HOME has
+# none so far, as with an older base repository.
+SANTA_WINDOWS=$(_tmpdir)/windows
+export SHDEPS_UPDATE_TXN_ID=1-2
+mkdir -p "$HOME/.local/lib/dotfiles" "$HOME/.config/nvim"
+cp "${BASH_SOURCE[0]%/*}/nvim/fake-santa.sh" "$HOME/.local/lib/dotfiles/santa.sh"
+_windows() { # what _converge tells, and for which versions a window opened
+  : >"$SANTA_WINDOWS"
+  printf '%s:' "$(_converge)"
+  sed "s|^neovim $root/versions/\(.*\)/bin/nvim\$| \1|" "$SANTA_WINDOWS" | tr -d '\n'
+}
+_assert_eq "neovim: a window opens for the one that waits" "kept v0.2.0: v0.2.0" "$(_windows)"
+_assert_eq "neovim: none for a query" "kept v0.2.0:" "$(SHDEPS_UPDATE_TXN_ID='' _windows)"
+rm -r "$root/versions/v0.2.0"
+_assert_eq "neovim: also when it was just installed, and only one" "installed v0.2.0: v0.2.0" "$(_windows)"
+echo v0.1.0 >"$HOME/.config/nvim/keep-version"
+_assert_eq "neovim: none for who stays on an allowed version" "kept v0.2.0:" "$(_windows)"
+printf 'v0.1.0\nv0.2.0\n' >"$tools/refuse"
+_assert_eq "neovim: but one for that version when it is refused" "kept v0.2.0: v0.1.0" "$(_windows)"
+echo v0.1.0 >"$tools/refuse"
+_assert_eq "neovim: also when the pinned one is allowed" "kept v0.2.0: v0.1.0" "$(_windows)"
+rm "$HOME/.config/nvim/keep-version"
+_assert_eq "neovim: none for an old one that nobody needs" "kept v0.2.0:" "$(_windows)"
+echo v0.2.0 >"$tools/refuse"
+echo 0 9 >"$tools/silent"
+_assert_eq "neovim: none without an answer" "kept v0.2.0:" "$(_windows)"
+: >"$tools/silent"
+echo v0.1.0 >"$tools/refuse"
+rm -r "$root/versions/v0.2.0"
+mv "$releases/v0.2.0" "$releases/away"
+_assert_eq "neovim: without the pinned one, a window opens for the refused one in use" "failed: v0.1.0" \
+  "$(_windows | sed 's/ :/:/')"
+mv "$releases/away" "$releases/v0.2.0"
+echo v0.2.0 >"$tools/refuse"
+_converge >/dev/null
+echo v0.1.0 >"$HOME/.config/nvim/keep-version"
+printf 'v0.1.0\n' >"$tools/refuse"
+rm -r "$root/versions/v0.2.0"
+_assert_eq "neovim: a refused kept one gets it also in the update that installs the pinned one" \
+  "installed v0.2.0: v0.1.0" "$(_windows)"
+rm "$HOME/.config/nvim/keep-version"
+echo v0.2.0 >"$tools/refuse"
+# The installation had replaced the refused one.
+ln -sfn v0.1.0 "$root/versions/current"
+: >"$SANTA_WINDOWS"
+exists neovim/neovim && install neovim/neovim
+_assert_eq "neovim: a forced installation keeps to the same version" 1 "$(sort -u "$SANTA_WINDOWS" | wc -l | tr -d ' ')"
+kept_home=$nvim_home
+_fixture
+_assert_eq "neovim: a window opens for the first one of a new Mac" "installed v0.2.0: v0.2.0" "$(_windows)"
+nvim_home=$kept_home root=$kept_home/neovim
+_assert_eq "neovim: none on Linux" "" "$(
+  : >"$SANTA_WINDOWS"
+  OSTYPE=linux-gnu
+  _neovim_open_window
+  cat "$SANTA_WINDOWS"
+)"
+real_santa=$DOT_TEST_HOST_HOME/.local/lib/dotfiles/santa.sh
+if [[ -r "$real_santa" ]]; then
+  # shellcheck source=/dev/null
+  _assert_eq "neovim: the base repository has what is used here" 0 "$(
+    . "$real_santa" && declare -F _santa_open_window _santa_window_opened _santa_advice >/dev/null
+    echo $?
+  )"
+fi
+unset SANTA_WINDOWS SHDEPS_UPDATE_TXN_ID
 : >"$nvim_calls"
 _assert_eq "neovim: another update does not download it again" "kept v0.2.0 " "$(_converge) $(cat "$nvim_calls")"
 _assert_eq "neovim: and the old one goes on" v0.1.0 "$(readlink "$root/versions/current")"

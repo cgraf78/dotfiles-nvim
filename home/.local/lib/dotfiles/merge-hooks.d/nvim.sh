@@ -227,31 +227,42 @@ _nvim_version_publish() {
   [[ -d "$versions/current" || -x "$root/neovim/bin/nvim" ]] || _nvim_version_use "$root"
 }
 
-# Say which version waits for its approval: the one that the launcher starts, or a new one.
-# Whoever stays on another one with keep-version needs no new one. Fail when the launcher's
+# Say which version waits for its approval, and fail when the one that the launcher starts
 # may not start. FOLDER
 _nvim_approval() {
-  local versions="$1" launched version next="" then="start nvim to be asked" rc=0 new=0
+  local versions="$1" launched pinned="" waiting="" opened=0 rc=0 advice="approve it in Santa" then=""
+  # The Shdeps hook of this update may have opened Santa's window.
+  if _neovim_santa; then
+    _santa_window_opened neovim
+    opened=$REPLY
+  fi
   launched=$(_neovim_launched "$versions")
   if [[ -z "$launched" || "$launched" == current ]]; then
     launched=$(readlink "$versions/current") || launched=""
-    next=$(_nvim_version_pinned)
+    pinned=$(_nvim_version_pinned)
   fi
   _neovim_allowed "$versions/$launched/bin/nvim" || rc=$?
-  version=$launched
-  if ((rc == 0)) && [[ -n "$next" && "$next" != "$launched" ]]; then
-    version=$next
-    then="until then, ${launched:-the one before} stays in use"
-    _neovim_allowed "$versions/$version/bin/nvim" || new=$?
+  if ((rc == 2)) || [[ -n "$pinned" && "$pinned" != "$launched" ]]; then
+    _neovim_waiting "$versions" "$pinned"
+    waiting=$REPLY
   fi
-  if ((rc == 2 || new == 2)); then
+  if [[ -n "$waiting" ]]; then
+    if _neovim_santa; then
+      _santa_advice "$opened"
+      advice=$REPLY
+    elif [[ "$waiting" == "$launched" ]]; then
+      advice="start nvim to be asked"
+    fi
+    ((rc == 2)) || then="; until then, ${launched:-the one before} stays in use"
     # dot puts the name of this hook in front.
-    dot_hook_warn "$version waits until you approve it in Santa (SHA-256 $(
-      _neovim_sha256 "$versions/$version/bin/nvim"
-    )); $then"
-  elif ((rc == 3)); then
-    dot_hook_log "  Neovim: Santa does not say whether $launched may start; plugins are not updated"
+    dot_hook_warn "$waiting waits: $advice (SHA-256 $(
+      _neovim_sha256 "$versions/$waiting/bin/nvim"
+    ))$then"
+  elif ((rc == 2)); then
+    dot_hook_log "  Neovim: Santa refuses $launched; $pinned starts after an update while no editor is open"
   fi
+  ((rc != 3)) ||
+    dot_hook_log "  Neovim: Santa does not say whether $launched may start; plugins are not updated"
   return "$rc"
 }
 
