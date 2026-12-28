@@ -8,27 +8,39 @@ local function knows_functions()
   return ok and query ~= nil and vim.tbl_contains(query.captures, "function.outer")
 end
 
+-- What LazyVim's `[f` or `]f` runs in this buffer.
+local function by_syntax(bracket)
+  local mapping = vim.fn.maparg(bracket .. "f", "n", false, true)
+  return mapping.buffer == 1 and mapping.callback or nil
+end
+
+function M.jump_by_syntax(bracket)
+  by_syntax(bracket)()
+end
+
 -- Neovim's own `[m` and `]m` look for braces inside braces, as Java has them, and find
 -- nothing in Python, Lua, or shell. LazyVim's `[f` and `]f` ask the syntax tree.
-local function jump(direction)
-  local by_syntax = vim.fn.maparg(direction .. "f", "n", false, true)
-  if by_syntax.buffer == 1 and by_syntax.callback and knows_functions() then
-    by_syntax.callback()
-  else
-    vim.cmd("normal! " .. vim.v.count1 .. direction .. "m")
+--
+-- Returns a function for a mapping with `expr`. `[m` goes back as a key, so that it takes a
+-- count, and ends a macro when there is nothing more to go to.
+local function keys(bracket, before, after)
+  return function()
+    local jump = bracket .. "m"
+    if by_syntax(bracket) and knows_functions() then
+      jump = ("<Cmd>lua require('config.keymaps.vscode.functions').jump_by_syntax('%s')<CR>"):format(
+        bracket
+      )
+    end
+    return (before or "") .. jump .. (after or "")
   end
 end
 
-function M.previous()
-  jump("[")
+function M.previous(before, after)
+  return keys("[", before, after)
 end
 
-function M.next()
-  jump("]")
+function M.next(before, after)
+  return keys("]", before, after)
 end
-
--- As text, for a mapping that does something else before or after.
-M.previous_keys = "<Cmd>lua require('config.keymaps.vscode.functions').previous()<CR>"
-M.next_keys = "<Cmd>lua require('config.keymaps.vscode.functions').next()<CR>"
 
 return M

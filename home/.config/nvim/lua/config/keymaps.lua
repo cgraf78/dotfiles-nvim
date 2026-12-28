@@ -38,17 +38,11 @@ local function open_yank_history()
 end
 map({ "n", "x", "i" }, "<C-S-v>", open_yank_history, { desc = "Open Yank History" })
 
--- Join lines without cursor jump
+-- Join lines without cursor jump. As keys, so that a `J` that fails says why and ends a macro, as Neovim's own does.
 map("n", "J", function()
   local cursor = vim.api.nvim_win_get_cursor(0)
-  local ok, err = pcall(vim.cmd, "normal! " .. vim.v.count1 .. "J")
-  if not ok then
-    -- A buffer that cannot be changed. Without this, the trace of a Lua error is shown.
-    vim.api.nvim_echo({ { tostring(err):match("E%d+:.*") or err } }, true, { err = true })
-    return
-  end
-  vim.api.nvim_win_set_cursor(0, cursor)
-end, { desc = "Join lines (keep cursor)" })
+  return ("J<Cmd>call cursor(%d, %d)<CR>"):format(cursor[1], cursor[2] + 1)
+end, { expr = true, desc = "Join lines (keep cursor)" })
 
 -- Termnav installed its mappings during the earlier autocmd phase. LazyVim's
 -- VeryLazy defaults load this file later, so refresh only the mappings here;

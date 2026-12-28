@@ -104,9 +104,12 @@ map("n", "<C-n>", function()
   vim.api.nvim_set_current_buf(buffer)
 end, { desc = "New buffer" })
 map({ "n", "x", "s" }, "<C-s>", save_buffer, { desc = "Save" })
--- `<C-g>u` ends the undo step, as leaving Insert mode did.
 map("i", "<C-s>", function()
-  vim.api.nvim_feedkeys(vim.keycode("<C-g>u"), "n", false)
+  if vim.api.nvim_buf_get_name(0) ~= "" then
+    -- End the undo step, as leaving Insert mode did. "i" puts the keys before those that
+    -- wait already: after an Esc, the `u` would undo what was typed.
+    vim.api.nvim_feedkeys(vim.keycode("<C-g>u"), "ni", false)
+  end
   save_buffer()
 end, { desc = "Save" })
 
@@ -175,14 +178,14 @@ map(selection_modes, "<C-Right>", "<Esc>w", { desc = "Clear selection, word righ
 map(
   selection_modes,
   "<C-Up>",
-  "<Esc>" .. functions.previous_keys,
-  { desc = "Clear selection, previous function" }
+  functions.previous("<Esc>"),
+  { expr = true, desc = "Clear selection, previous function" }
 )
 map(
   selection_modes,
   "<C-Down>",
-  "<Esc>" .. functions.next_keys,
-  { desc = "Clear selection, next function" }
+  functions.next("<Esc>"),
+  { expr = true, desc = "Clear selection, next function" }
 )
 
 -- Run an Ex command on the selected lines, and select them again. A selection of whole
@@ -254,17 +257,34 @@ map({ "n", "x" }, "p", paste.put_before, { expr = true, remap = true, desc = "Pa
 map("n", "<C-q>", "<C-v>", { desc = "Visual block" })
 
 -- Jump by function with Ctrl-Up/Down
-map("n", "<C-Up>", functions.previous_keys, { desc = "Previous function" })
-map("n", "<C-Down>", functions.next_keys, { desc = "Next function" })
+map("n", "<C-Up>", functions.previous(), { expr = true, desc = "Previous function" })
+map("n", "<C-Down>", functions.next(), { expr = true, desc = "Next function" })
 map(
   "n",
   "<C-S-Up>",
-  select("v" .. functions.previous_keys),
-  { desc = "Select to previous function" }
+  functions.previous("v", select("")),
+  { expr = true, desc = "Select to previous function" }
 )
-map("n", "<C-S-Down>", select("v" .. functions.next_keys), { desc = "Select to next function" })
-map_selection_command("<C-S-Up>", functions.previous_keys, { desc = "Extend to previous function" })
-map_selection_command("<C-S-Down>", functions.next_keys, { desc = "Extend to next function" })
+map(
+  "n",
+  "<C-S-Down>",
+  functions.next("v", select("")),
+  { expr = true, desc = "Select to next function" }
+)
+map("x", "<C-S-Up>", functions.previous(), { expr = true, desc = "Extend to previous function" })
+map(
+  "s",
+  "<C-S-Up>",
+  functions.previous(selection.command("")),
+  { expr = true, desc = "Extend to previous function" }
+)
+map("x", "<C-S-Down>", functions.next(), { expr = true, desc = "Extend to next function" })
+map(
+  "s",
+  "<C-S-Down>",
+  functions.next(selection.command("")),
+  { expr = true, desc = "Extend to next function" }
+)
 
 -- LSP aliases
 map({ "n", "i", "x", "s" }, "<F2>", lsp.rename_symbol, { desc = "Rename symbol" })

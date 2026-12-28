@@ -553,17 +553,20 @@ result=$(_nvim_lua '
   _G.LazyVim = { try = function() end, pick = {} }
   package.loaded["config.termnav"] = { refresh_mappings = function() end }
   require("config.keymaps")
-  vim.api.nvim_buf_set_lines(0, 0, -1, false, { "a", "b" })
+  local lines = { "a", "b", "c" }
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, lines)
+  -- A macro with a count that is too high ends with the last line.
+  vim.fn.setreg("q", "A," .. vim.keycode("<Esc>") .. "J")
+  vim.api.nvim_win_set_cursor(0, { 1, 0 })
+  pcall(vim.cmd, "normal 9@q")
+  local joined = vim.api.nvim_get_current_line()
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, lines)
   vim.api.nvim_win_set_cursor(0, { 1, 0 })
   vim.bo.modifiable = false
-  -- An error message would make this Neovim fail.
-  vim.api.nvim_echo = function(chunks, _, opts)
-    print(tostring(opts.err) .. " " .. chunks[1][1])
-  end
-  vim.fn.maparg("J", "n", false, true).callback()
+  local _, err = pcall(vim.cmd, "normal J")
+  print(joined .. "\n" .. (tostring(err):match("E%d+") or "no reason"))
 ')
-_assert_eq "keys: J says why it cannot join in a buffer that is read only" \
-  "true E21: Cannot make changes, 'modifiable' is off" "$result"
+_assert_eq "keys: a J that fails ends a macro, and says why" $'a, b, c,\nE21' "$result"
 
 # The completion plugin would take Ctrl-Y in Insert mode, and redo would do nothing there.
 result=$(_nvim_lua '
@@ -1054,6 +1057,17 @@ _save_as_while_typing() {
 }
 _assert_eq "save: insert Ctrl-S names a buffer, goes on typing, and saves again without a question" \
   $'iii\nabXc' "$(_save_as_while_typing "iabc<Left>")"
+# The editor is busy while it saves, so that the Esc waits already. The undo step that
+# Ctrl-S ends must not become an undo after that Esc.
+result=$(_nvim_vscode_keys "
+  vim.cmd('edit ' .. vim.fn.fnameescape(vim.env.NVIM_CTRL_S_INSERT_FILE))
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, {'old'})
+  vim.api.nvim_feedkeys(vim.keycode('A new<C-s><C-s><Esc>'), 'xt', false)
+  local typed, mode = vim.api.nvim_get_current_line(), vim.fn.mode()
+  vim.cmd('silent undo')
+  print(typed .. '|' .. mode .. '|' .. vim.api.nvim_get_current_line())
+")
+_assert_eq "save: Esc right after insert Ctrl-S keeps what was typed" "old new|n|old" "$result"
 _assert_eq "save: Ctrl-S while replacing text goes on replacing" \
   $'RRR\nxyXdef' "$(_save_as_while_typing "iabcdef<Esc>0Rxy")"
 _assert_eq "save: insert Ctrl-S goes on at the same text when the file is formatted" \
