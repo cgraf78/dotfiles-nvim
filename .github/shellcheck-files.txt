@@ -36,6 +36,7 @@ program	home/.local/lib/dotfiles/tests/nvim-test
 program	home/.local/lib/dotfiles/tests/nvim-test-helper-test
 program	home/.local/lib/dotfiles/tests/nvim-text-edits-test
 program	home/.local/lib/dotfiles/tests/nvim-treesitter-test
+program	home/.local/lib/dotfiles/tests/nvim-unsaved-text-test
 program	home/.local/lib/dotfiles/tests/nvim-update-test
 program	home/.local/lib/dotfiles/tests/nvim-versions-test
 program	home/.local/lib/dotfiles/tests/tmux-editor-test
