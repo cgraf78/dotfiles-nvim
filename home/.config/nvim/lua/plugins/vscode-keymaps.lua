@@ -38,13 +38,14 @@ return {
     },
   },
 
-  -- p pastes at the cursor (before it), as VS Code does. Yanky's P already
-  -- puts before the cursor, so only p conflicts.
+  -- p and P paste at the cursor (before it), as VS Code does, or behind the paste
+  -- before: config/keymaps/vscode/paste.lua calls Yanky.
   {
     "gbprod/yanky.nvim",
     optional = true,
     keys = {
       { "p", false, mode = { "n", "x" } },
+      { "P", false, mode = { "n", "x" } },
     },
   },
 

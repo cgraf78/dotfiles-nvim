@@ -20,7 +20,7 @@ Keep modules focused by user workflow:
 - `find.lua` owns find prompt behavior.
 - `replace.lua` owns local and workspace replace commands.
 - `lsp.lua` owns VSCode-style LSP aliases.
-- `paste.lua` owns paste-mode integration.
+- `paste.lua` owns every paste: Ctrl-V, `p`, `P`, and the terminal's.
 - `selection.lua` owns the shared selection helpers.
 - `lines.lua` moves and duplicates the line while typing.
 - `pickers.lua` opens pickers while typing and goes back to it after a cancel.
