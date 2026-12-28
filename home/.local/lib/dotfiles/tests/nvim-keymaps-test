@@ -1163,6 +1163,33 @@ visual 2:3 2:5 1:4 3:4 2:1 2:6
 others Zabcdef|ghijkl|mnopqr abcdef|ghijkl|mnopqrZ 1:1 3:6 |äöZü|\
  |abcdefghijklmnoZpqrstuvwxyz| abcdef|ghijkl|mnopqr ghkl abZcdef|ghkl|mnopqr" "$(tail -6 <<<"$result")"
 
+# Every printable key replaces a Shift or mouse selection at once: a mapping that begins with
+# one would make it wait for the next key. Space begins the leader mappings.
+result=$(_nvim_lua '
+  vim.g.mapleader = " "
+  vim.o.selection = "exclusive"
+  require("config.keymaps.vscode")
+  local waiting = {}
+  for _, mapping in ipairs(vim.api.nvim_get_keymap("s")) do
+    if not mapping.lhs:find("^<.+>") or mapping.lhs:find("^<[Ss]pace>") then
+      waiting[#waiting + 1] = mapping.lhs
+    end
+  end
+  local after = {}
+  for _, keys in ipairs({ "<S-Right><S-Right> ", "i<S-Right><S-Right> ", "i<S-Right><S-Right> s", "i<S-Right><S-Right> sr",
+    "i<S-Down> ", "<S-Right><S-Right> <Esc>u" }) do
+    vim.api.nvim_feedkeys(vim.keycode("<Esc><Esc>"), "xt", false)
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { "abcd", "efgh" })
+    vim.api.nvim_win_set_cursor(0, { 1, 1 })
+    vim.api.nvim_feedkeys(vim.keycode(keys), "xt", false)
+    after[#after + 1] = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "|"):gsub(" ", "_")
+  end
+  local has_visual = vim.fn.maparg(" sr", "x") .. vim.fn.maparg(" sR", "x") ~= "" or vim.fn.maparg(" sr", "x", false, true).callback ~= nil
+  print("\n" .. table.concat(waiting, ",") .. "; " .. table.concat(after, " ") .. " " .. tostring(has_visual))
+')
+_assert_eq "selection: Space replaces it at once" "; a_d|efgh a_d|efgh a_sd|efgh a_srd|efgh a_fgh abcd|efgh true" \
+  "$(tail -1 <<<"$result")"
+
 # Tab moves the lines of a selection, and the same text stays selected: a letter replaces it.
 # After `v`, the columns stay, as `gv` has it.
 result=$(_nvim_vscode_keys '
