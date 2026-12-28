@@ -210,7 +210,7 @@ result=$(_nvim_vscode_keys '
   print(vim.fn.getreg("/"))
   print(vim.inspect(vim.api.nvim_win_get_cursor(0)))
 ')
-expected="$(printf '\\Va+b\\/c\n{ 2, 5 }')"
+expected="$(printf '\\Va+b\\/c\n{ 2, 10 }')"
 _assert_contains "selection find: Ctrl-F prefills selected literal search" "$expected" "$result"
 
 result=$(_nvim_vscode_keys '
@@ -219,7 +219,7 @@ result=$(_nvim_vscode_keys '
   print(vim.fn.getreg("/"))
   print(vim.inspect(vim.api.nvim_win_get_cursor(0)))
 ')
-expected="$(printf '\\Va\\/b\\\\\n{ 2, 0 }')"
+expected="$(printf '\\Va\\/b\\\\\n{ 2, 4 }')"
 _assert_contains "selection find: Ctrl-F escapes slashes and backslashes" "$expected" "$result"
 
 result=$(_nvim_vscode_keys '
@@ -228,7 +228,7 @@ result=$(_nvim_vscode_keys '
   print(vim.fn.getreg("/"))
   print(vim.inspect(vim.api.nvim_win_get_cursor(0)))
 ')
-expected="$(printf '\\Valpha\\nbeta\n{ 4, 0 }')"
+expected="$(printf '\\Valpha\\nbeta\n{ 5, 4 }')"
 _assert_contains "selection find: Ctrl-F searches linewise multiline selection" "$expected" "$result"
 
 result=$(_nvim_vscode_keys '
@@ -242,7 +242,7 @@ result=$(_nvim_vscode_keys '
   print(vim.fn.getreg("/"))
   print(vim.inspect(vim.api.nvim_win_get_cursor(0)))
 ')
-expected="$(printf '\\Valpha\\nbeta\\ngamma\n{ 5, 0 }')"
+expected="$(printf '\\Valpha\\nbeta\\ngamma\n{ 7, 5 }')"
 _assert_contains "selection find: Ctrl-F searches charwise multiline selection" "$expected" "$result"
 
 result=$(_nvim_vscode_keys '
@@ -257,6 +257,161 @@ result=$(_nvim_vscode_keys '
 ')
 _assert_contains "selection find: Ctrl-F selects match for replacement typing" \
   "xx bar yy foo" "$result"
+
+# The line of an open Ctrl-F is an ordinary one, with every key of the command line.
+result=$(_nvim_vscode_keys '
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, { "zz a[0] C:\\dir", "see src/util", "bar foo" })
+  vim.fn.setreg("a", "src/util\n", "l")
+  local found = {}
+  local function find(keys)
+    vim.api.nvim_feedkeys(vim.keycode("<Esc><Esc>gg0<C-f>" .. keys .. "<CR>"), "xt", false)
+    vim.wait(1000, function()
+      return vim.fn.mode() == "s"
+    end)
+    found[#found + 1] = vim.fn.mode() == "s" and require("config.keymaps.vscode.selection").text() or "nothing"
+  end
+  for _, keys in ipairs({
+    "foo<C-w>bar",
+    "src/zz<C-w>util",
+    "x<C-u>src/util",
+    "xsrc<Home><Del>",
+    "ar<Home><Left>b",
+    "srcx/util<Left><Left><Left><Left><Left><C-h>",
+    "src til<C-Left><BS>/u",
+    "src//<C-h>util",
+    "<C-r>a",
+    "<C-r><C-w>",
+  }) do
+    find(keys)
+  end
+  find("s<Up>")
+  vim.fn.histadd("/", "\\Vsrc\\/util")
+  find("<Up>")
+  vim.fn.histadd("/", "s.e")
+  find("<Up>")
+  print("\n" .. table.concat(found, " "))
+')
+_assert_eq "selection find: the keys of the command line edit the text of Ctrl-F" \
+  "bar src/util src/util src bar src/util src/util src/util src/util zz src/util src/util nothing" "$(tail -1 <<<"$result")"
+
+# The text of a selection is no key, and can be added to.
+result=$(_nvim_vscode_keys '
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, { "<CR>\tx src/util", "src", "<CR>\tx", "e\r\27\22f", "e\r\27\22f", "n\t42", "n\t42" })
+  local found = {}
+  for _, keys in ipairs({ "gg0v4l<C-f>", "gg0v5l<C-f>", "2G0v3l<C-f>/util", "4G0v5l<C-f>", "6G0v4l<C-f>" }) do
+    vim.api.nvim_feedkeys(vim.keycode("<Esc><Esc>" .. keys .. "<CR>"), "xt", false)
+    vim.wait(1000, function()
+      return vim.fn.mode() == "s"
+    end)
+    found[#found + 1] = vim.fn.line(".") .. require("config.keymaps.vscode.selection").text()
+  end
+  vim.api.nvim_feedkeys(vim.keycode("<Esc><Esc>gg02<C-f>x<CR>"), "xt", false)
+  found[#found + 1] = tostring(vim.fn.line("."))
+  -- Again and again, before anything else can run.
+  vim.fn.setreg("q", vim.keycode("<C-f>x<CR><Esc>"))
+  vim.api.nvim_feedkeys(vim.keycode("<Esc><Esc>gg3@q"), "xt", false)
+  vim.wait(1000, function()
+    return not vim.o.lazyredraw
+  end)
+  found[#found + 1] = tostring(vim.o.lazyredraw)
+  vim.keymap.set("c", "<F9>", "<Cmd>let g:open = [&magic, getcmdline()]<CR>")
+  vim.api.nvim_feedkeys(vim.keycode("<Esc><Esc><C-f>a/b<F9><Esc>"), "xt", false)
+  print("\n" .. vim.inspect(found):gsub("%s+", " ") .. vim.inspect(vim.g.open) .. tostring(vim.o.magic))
+')
+_assert_eq "selection find: a selection is text, and the preview takes the text as it is" \
+  '{ "3<CR>", "3<CR>\t", "1src/util", "5e\r\27\22f", "7n\t42", "3", "false" }{ 0, "a/b" }true' "$(tail -1 <<<"$result")"
+
+# However the search is left, its keys go, and the next `/` selects nothing.
+result=$(_nvim_vscode_keys '
+  local left = {}
+  for _, keys in ipairs({ "<BS>", "<Esc>", "<C-c>", "nowhere<CR>", "foo<CR>" }) do
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { "foo" })
+    pcall(vim.api.nvim_feedkeys, vim.keycode("<Esc><Esc><C-f>" .. keys), "xt", false)
+    vim.api.nvim_feedkeys(vim.keycode("<Esc><Esc>/foo<CR>"), "xt", false)
+    vim.wait(20)
+    left[#left + 1] = vim.fn.mode() .. vim.fn.maparg("(", "c") .. (vim.o.magic and "" or "?")
+  end
+  print("\n" .. table.concat(left, " "))
+')
+_assert_eq "selection find: every way out takes the keys of Ctrl-F with it" "n n n n n" \
+  "$(tail -1 <<<"$result")"
+
+# Undo goes to where the command began. A second Neovim has pauses between the keys.
+result=$(_nvim_lua '
+  local child = vim.fn.jobstart(
+    { vim.v.progpath, "--embed", "--headless", "-u", "NONE", "-i", "NONE", "-n" },
+    { rpc = true }
+  )
+  local function lua(code, ...)
+    return vim.rpcrequest(child, "nvim_exec_lua", code, { ... })
+  end
+  lua([[
+    package.path = ...
+    vim.o.selection = "exclusive"
+    require("config.keymaps.vscode")
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, vim.split(("x\n"):rep(60) .. "needle", "\n"))
+    vim.bo.undolevels = vim.bo.undolevels
+  ]], package.path)
+  for _, step in ipairs({ { "5G<C-f>needle<CR>", "s" }, { "new<Esc>", "n" }, { "u", "n" } }) do
+    vim.rpcrequest(child, "nvim_input", step[1])
+    vim.wait(5000, function()
+      return lua("return vim.fn.mode()") == step[2]
+    end, 10)
+  end
+  vim.wait(5000, function()
+    return lua("return vim.fn.getline(61)") == "needle"
+  end, 10)
+  local line = lua("return vim.fn.line(\".\")")
+  vim.rpcrequest(child, "nvim_input", "<C-f>")
+  vim.wait(5000, function()
+    return lua("return vim.fn.mode()") == "c"
+  end, 10)
+  vim.rpcrequest(child, "nvim_paste", "src/util", true, -1)
+  vim.wait(5000, function()
+    return lua("return vim.fn.getcmdline()"):find("util") ~= nil
+  end, 10)
+  print(line .. " " .. lua("return vim.fn.getcmdline()"))
+  vim.fn.jobstop(child)
+')
+_assert_eq "selection find: undo of a replaced match stays there, and a paste is text, too" \
+  '61 src/util' "$result"
+
+# Letters that wait already, because the search takes a moment, replace the match, too.
+result=$(_nvim_vscode_keys '
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, { "a", "one two", "b" })
+  vim.api.nvim_feedkeys(vim.keycode("gg0<C-f>two<CR>new<Esc>"), "xt", false)
+  print("\n" .. table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "|"))
+')
+_assert_eq "selection find: letters typed at once after Enter replace the match" "a|one new|b" \
+  "$(tail -1 <<<"$result")"
+
+# What is typed is text, not a pattern. mini.pairs, here for one bracket, would add another.
+result=$(_nvim_vscode_keys '
+  vim.keymap.set("c", "(", "()<Left>")
+  local lines = { "a", "b a[0] foo( a.b src/util C:\\dir ~/.config \"q\"", "acb" }
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, lines)
+  local found = {}
+  local function find(keys)
+    vim.api.nvim_feedkeys(vim.keycode("<Esc><Esc>gg0" .. keys .. "<CR>"), "xt", false)
+    vim.wait(1000, function()
+      return vim.fn.mode() == "s"
+    end)
+    found[#found + 1] = vim.fn.mode() == "s" and require("config.keymaps.vscode.selection").text() or "nothing"
+  end
+  for _, text in ipairs({ "a[0]", "foo(", "a.b", "src/util", "C:\\dir", "~/.config", "\"q\"" }) do
+    find("<C-f>" .. text)
+  end
+  find("<C-f>src/x<BS><BS>/util")
+  find("<C-f>")
+  print("\n" .. table.concat(found, " "))
+  vim.api.nvim_feedkeys(vim.keycode("<Esc><Esc><C-f>foo<Esc>:let g:line = \"a/b\"<CR>"), "xt", false)
+  vim.api.nvim_feedkeys(vim.keycode("<C-f><BS>gg/a.b<CR>"), "xt", false)
+  print("\n" .. vim.g.line .. " " .. vim.fn.getreg("/") .. " " .. tostring(vim.o.magic) .. vim.fn.maparg("(", "c"))
+')
+_assert_contains "selection find: Ctrl-F finds what is typed, whatever it is in a pattern" \
+  $'\na[0] foo( a.b src/util C:\\dir ~/.config "q" src/util src/util' "$result"
+_assert_eq "selection find: every other command line keeps its keys, and / is a pattern" \
+  'a/b a.b true()<Left>' "$(tail -1 <<<"$result")"
 
 result=$(_nvim_vscode_keys '
   vim.opt.shortmess:append("S")
