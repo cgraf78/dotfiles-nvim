@@ -126,7 +126,7 @@ function M.open()
           actions.close(prompt_bufnr)
           local sel = action_state.get_selected_entry()
           if sel then
-            vim.schedule(function()
+            require("config.keymaps.vscode.pickers").act(prompt_bufnr, function()
               execute(sel.value)
             end)
           end

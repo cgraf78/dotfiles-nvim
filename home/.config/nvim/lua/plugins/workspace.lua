@@ -16,6 +16,29 @@ local function workspace_explorer()
   paths.open(paths.context_root(), { action = "focus" })
 end
 
+local function command_palette()
+  require("config.command-palette").open()
+end
+
+-- A picker's key also works while typing, and goes back to it after a cancel.
+local function while_typing(open)
+  return function()
+    require("config.keymaps.vscode.pickers").while_typing(open)()
+  end
+end
+
+local function files_or_previous_completion()
+  local blink = package.loaded["blink.cmp"]
+  -- With a selection, the menu can be open, but is not what the key is for.
+  if vim.fn.mode() ~= "i" or not (blink and blink.select_prev()) then
+    while_typing(workspace_files)()
+  end
+end
+
+local function cancel_picker(prompt)
+  require("config.keymaps.vscode.pickers").cancel(prompt)
+end
+
 return {
   {
     "cgraf78/nvim-workspace",
@@ -123,6 +146,13 @@ return {
       end, { nargs = "?", complete = "dir", desc = "Search file contents under a directory" })
     end,
     opts = {
+      defaults = {
+        mappings = {
+          -- `kj` still goes to the Normal mode of the prompt.
+          i = { ["<esc>"] = cancel_picker, ["<C-c>"] = cancel_picker },
+          n = { ["<esc>"] = cancel_picker, ["q"] = cancel_picker },
+        },
+      },
       pickers = {
         buffers = {
           mappings = {
@@ -146,11 +176,12 @@ return {
       { "<C-S-f>", workspace_grep, desc = "Search in files" },
       {
         "<C-S-p>",
-        function()
-          require("config.command-palette").open()
-        end,
+        command_palette,
         desc = "Command palette",
       },
+      { "<C-p>", files_or_previous_completion, mode = { "i", "s" }, desc = "Find files" },
+      { "<C-S-f>", while_typing(workspace_grep), mode = { "i", "s" }, desc = "Search in files" },
+      { "<C-S-p>", while_typing(command_palette), mode = { "i", "s" }, desc = "Command palette" },
     },
   },
 }

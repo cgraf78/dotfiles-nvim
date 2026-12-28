@@ -49,10 +49,11 @@ return {
   },
 
   -- Ctrl-Y is redo in Insert mode, too. blink.cmp maps its keys in each buffer, which
-  -- would win. Enter and Tab accept a completion.
+  -- would win. Enter and Tab accept a completion. Ctrl-P opens a picker while no menu is
+  -- open: plugins/workspace.lua.
   {
     "saghen/blink.cmp",
     optional = true,
-    opts = { keymap = { ["<C-y>"] = false } },
+    opts = { keymap = { ["<C-y>"] = false, ["<C-p>"] = false } },
   },
 }

@@ -30,6 +30,11 @@ Ctrl-F find, and F2/F12 LSP aliases:
 - While typing, Up and Down go by screen row in wrapped lines, Home goes to the
   first text and then to the line start, and Ctrl-Backspace and Ctrl-Delete
   take a word.
+- The picker keys, F8, and Alt with an arrow also work while typing. One Esc
+  closes a picker, and typing goes on where it was; `kj` goes to the Normal mode
+  of its prompt.
+- With a selection made with Shift or the mouse, Left and Right go to its start and
+  end, and Up and Down go on from there.
 - Deleting or typing over a selection made with Shift or the mouse leaves the
   clipboard alone; Ctrl-X and Ctrl-C fill it, as do `y`, `d`, and the like after
   `v` and `V`.

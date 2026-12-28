@@ -1103,7 +1103,9 @@ result=$(_nvim_lua '
         if key[1] == "<C-f>" then
           has_ctrl_f = true
         end
-        if key[1] == "<C-p>" then
+        if key.mode then
+          -- Those for typing are tested below.
+        elseif key[1] == "<C-p>" then
           key[2]()
         elseif key[1] == "<leader>fF" then
           key[2]()
@@ -1124,6 +1126,70 @@ result=$(_nvim_lua '
 expected="$(printf 'files=nil\nfiles=/tmp/repo\ngrep=nil\ngrep=nil\nfiles=/tmp/example\ngrep=/tmp/example\nctrl-f=false')"
 _assert_eq "nvim-workspace: telescope keys and scoped commands use public pickers" \
   "$expected" "$result"
+
+# While typing and with a selection, the same pickers, but Ctrl-P is for an open completion
+# menu first. Every key that closes a picker goes back to typing.
+result=$(_nvim_lua '
+  local did = {}
+  local function log(text)
+    return function(value)
+      did[#did + 1] = text .. (type(value) == "number" and value or "")
+    end
+  end
+  package.loaded["nvim_workspace"] = { files = log("files"), grep = log("grep") }
+  package.loaded["config.command-palette"] = { open = log("palette") }
+  package.loaded["config.keymaps.vscode.pickers"] = {
+    while_typing = function(open)
+      return function()
+        did[#did + 1] = "typing"
+        open()
+      end
+    end,
+    cancel = log("cancel"),
+  }
+  local source = vim.env.DOT_TEST_SOURCE_HOME .. "/.config/nvim/lua/plugins/"
+  local mode, is_open = "i", false
+  vim.fn.mode = function() return mode end
+  local function press()
+    for _, spec in ipairs(dofile(source .. "workspace.lua")) do
+      for _, key in ipairs(spec[1] == "nvim-telescope/telescope.nvim" and spec.keys or {}) do
+        if key.mode and vim.tbl_contains(key.mode, mode) then
+          did[#did + 1] = "\n" .. mode .. key[1]
+          key[2]()
+        end
+      end
+    end
+  end
+  press()
+  package.loaded["blink.cmp"] = { select_prev = function() return is_open end }
+  press()
+  is_open = true
+  press()
+  mode = "s"
+  press()
+  for _, spec in ipairs(dofile(source .. "workspace.lua")) do
+    if spec[1] == "nvim-telescope/telescope.nvim" then
+      local maps = spec.opts.defaults.mappings
+      did[#did + 1] = "\n"
+      for number, close in ipairs({ maps.i["<esc>"], maps.i["<C-c>"], maps.n["<esc>"], maps.n["q"] }) do
+        close(number)
+      end
+    end
+  end
+  for _, spec in ipairs(dofile(source .. "vscode-keymaps.lua")) do
+    if spec[1] == "saghen/blink.cmp" then
+      did[#did + 1] = "blink=" .. tostring(spec.opts.keymap["<C-p>"])
+    end
+  end
+  print((table.concat(did, " "):gsub(" \n", "\n")))
+')
+expected="$(printf '\n%s' \
+  "i<C-p> typing files" "i<C-S-f> typing grep" "i<C-S-p> typing palette" \
+  "i<C-p> typing files" "i<C-S-f> typing grep" "i<C-S-p> typing palette" \
+  "i<C-p>" "i<C-S-f> typing grep" "i<C-S-p> typing palette" \
+  "s<C-p> typing files" "s<C-S-f> typing grep" "s<C-S-p> typing palette" \
+  " cancel1 cancel2 cancel3 cancel4 blink=false")"
+_assert_eq "nvim-workspace: the picker keys work while typing" "$expected" "$result"
 
 result=$(_nvim_lua '
   package.loaded["nvim_workspace.neo_tree"] = {
@@ -2227,6 +2293,13 @@ result=$(_nvim_lua '
   }
   local picked
   package.loaded["telescope.actions.state"] = { get_selected_entry = function() return picked end }
+  -- The place where one typed is what this one knows.
+  package.loaded["config.keymaps.vscode.pickers"] = {
+    act = function(prompt, act)
+      log[#log + 1] = "at the place of " .. prompt
+      act()
+    end,
+  }
   package.loaded["telescope.pickers"] = {
     new = function(_, opts)
       return { find = function()
@@ -2243,11 +2316,12 @@ result=$(_nvim_lua '
   pick()
   vim.wait(5000, function()
     vim.api.nvim_feedkeys("", "x", false)
-    return #log > 1
+    return #log > 2
   end)
   print(table.concat(log, ","))
 ')
-_assert_eq "command palette: Enter closes it and then runs the chosen key" "closed,ran" "$result"
+_assert_eq "command palette: Enter closes it and then runs the chosen key" \
+  "closed,at the place of 1,ran" "$result"
 
 result=$(_nvim_lua '
   package.loaded["config.dot-runtime"] = { load_dep = function(_, path)

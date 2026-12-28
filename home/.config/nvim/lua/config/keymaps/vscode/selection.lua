@@ -140,4 +140,25 @@ function M.bounds()
   return start, finish
 end
 
+-- End a selection at one of its sides, as moving without Shift does in VS Code. Left and
+-- Right only do that. Other keys go on from there, as they do without a selection.
+---@param side "start"|"finish"
+---@param key? string such as "<Up>"
+function M.leave(side, key)
+  return function()
+    local start, finish = M.bounds()
+    if vim.fn.mode() == "S" then
+      start.col, finish.col = 1, vim.fn.col({ finish.line, "$" })
+    end
+    local at = side == "start" and start or finish
+    -- After the end, so that `gv` finds what was selected.
+    local go = ("<Esc><Cmd>call cursor(%d, %d)<CR>"):format(at.line, at.col)
+    if key then
+      -- With the mapping of the key, and before keys that wait already.
+      go = go .. ("<Cmd>call feedkeys(\"\\%s\", 'mi')<CR>"):format(key:gsub("<", "<lt>"))
+    end
+    return go
+  end
+end
+
 return M
