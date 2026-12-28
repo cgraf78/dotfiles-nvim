@@ -1,0 +1,658 @@
+#!/usr/bin/env bash
+# Tests that unsaved text comes back after an editor has died, and only then
+# (config/unsaved-text.lua), and that files with secrets get no copy.
+#
+# One Neovim drives the others over RPC, in a scratch home, and kills them.
+. "$(dirname "$0")/nvim/clean-env.sh" || exit 1
+set -u
+# shellcheck source=nvim/helpers.sh
+. "${BASH_SOURCE[0]%/*}/nvim/helpers.sh" || exit 1
+
+_test_managed_nvim_bin || exit 1
+NVIM_TEST_BIN=$REPLY
+_require_nvim_version "nvim-unsaved-text-test" "$NVIM_TEST_BIN"
+
+root=$(_tmpdir)
+TEST_CONFIG=$(_nvim_repo_root)/home/.config/nvim
+export TEST_CONFIG
+unset NVIM NVIM_APPNAME NVIM_LISTEN_ADDRESS GH_CONFIG_DIR XDG_CONFIG_HOME
+
+cat >"$root/init.lua" <<'LUA'
+vim.opt.rtp:prepend(vim.env.TEST_CONFIG)
+vim.o.swapfile, vim.o.hidden = false, true
+-- The tests run below /tmp, and have no terminal.
+require("config.private-files").is_temporary = function() return false end
+_G.uis = { {} }
+vim.api.nvim_list_uis = function() return _G.uis end
+_G.said = {}
+vim.notify = function(text) said[#said + 1] = text end
+-- A slow disk, for as long as a test wants.
+local fsync = vim.uv.fs_fsync
+vim.uv.fs_fsync = function(fd, done)
+  if not _G.is_slow then return fsync(fd, done) end
+  local timer = vim.uv.new_timer()
+  timer:start(5, 5, function()
+    _G.is_waiting = true
+    if not _G.is_slow then
+      timer:close()
+      fsync(fd, done)
+    end
+  end)
+end
+vim.o.autowrite = true
+require("config.unsaved-text").setup({ delay_ms = 10, clean_ms = 10 })
+LUA
+
+cat >"$root/drive.lua" <<'LUA'
+local uv = vim.uv
+local bin, root = vim.env.NVIM_TEST_BIN, vim.env.TEST_ROOT
+local state = root .. "/state"
+local copies_dir = state .. "/nvim/unsaved-text"
+local work = root .. "/work"
+local M = {}
+
+local function wait(what, is_done)
+  if not vim.wait(5000, is_done, 5) then
+    error("no " .. what, 2)
+  end
+end
+
+function M.write(name, text)
+  vim.fn.mkdir(vim.fs.dirname(work .. "/" .. name), "p")
+  -- A case can have left it write-protected.
+  uv.fs_chmod(work .. "/" .. name, 420)
+  local file = assert(io.open(work .. "/" .. name, "wb"))
+  file:write(text)
+  file:close()
+end
+
+function M.disk(name)
+  local file = io.open(work .. "/" .. name, "rb")
+  local text = file and file:read("a") or "none"
+  return text, file and file:close()
+end
+
+-- The names of the copies that are complete.
+function M.copies()
+  local names = {}
+  for name in vim.fs.dir(copies_dir) do
+    names[#names + 1] = not vim.endswith(name, ".new") and name or nil
+  end
+  return names
+end
+
+function M.clear()
+  vim.fn.delete(state, "rf")
+end
+
+local Editor = {}
+Editor.__index = Editor
+
+function M.edit(name, ...)
+  local command = { bin, "--embed", "--headless", "-u", root .. "/init.lua", "-i", "NONE", ... }
+  command[#command + 1] = name
+  local job = vim.fn.jobstart(
+    command,
+    { rpc = true, cwd = work, env = { HOME = root, XDG_STATE_HOME = state } }
+  )
+  local editor = setmetatable({ job = job, pid = vim.fn.jobpid(job) }, Editor)
+  -- What a file has left is looked for after it was read.
+  editor:lua("vim.wait(30)")
+  return editor
+end
+
+function Editor:lua(code, ...)
+  return vim.rpcrequest(self.job, "nvim_exec_lua", code, { ... })
+end
+
+function Editor:keys(keys)
+  self:lua("vim.api.nvim_feedkeys(vim.keycode(...), 'xt', false)", keys)
+end
+
+function Editor:text()
+  local lines = self:lua("return vim.api.nvim_buf_get_lines(0, 0, -1, false)")
+  return table.concat(lines, "|") .. (self:lua("return vim.bo.modified") and "+" or "")
+end
+
+function Editor:said()
+  return table.concat(self:lua("return said"), " ")
+end
+
+-- Type, and wait for the copy.
+function Editor:type(keys)
+  self:keys(keys)
+  wait("copy", function()
+    return self:lua([[
+      local dir = vim.fn.stdpath("state") .. "/unsaved-text"
+      for name in vim.fs.dir(dir) do
+        local file = not vim.endswith(name, ".new") and io.open(dir .. "/" .. name, "rb")
+        local copy = file and file:read("a"):match("\n(.*)$")
+        if file then
+          file:close()
+        end
+        if copy == table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n") then
+          return true
+        end
+      end
+      return false
+    ]])
+  end)
+  return self
+end
+
+-- What would have been copied by now: a file that is changed later has its copy, twice, and
+-- no copy is under way.
+function Editor:pass()
+  local function marked()
+    local count, others = 0, 0
+    for _, name in ipairs(M.copies()) do
+      local file = io.open(copies_dir .. "/" .. name, "rb")
+      local header = file and file:read("l") or ""
+      count = count + (header:find("marker-", 1, true) and 1 or 0)
+      others = others + (header:find("marker-", 1, true) and 0 or 1)
+      if file then
+        file:close()
+      end
+    end
+    return count, others
+  end
+  for _ = 1, 2 do
+    self:lua([[
+      local buf = vim.fn.bufadd("marker-" .. vim.uv.hrtime() .. ".txt")
+      vim.fn.bufload(buf)
+      vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "marker" })
+      _G.marker = buf
+    ]])
+    wait("copy of the marker", function()
+      return marked() == 1
+    end)
+    self:lua("vim.api.nvim_buf_delete(marker, { force = true })")
+    wait("removal of the marker", function()
+      return marked() == 0
+    end)
+  end
+  wait("end of a copy", function()
+    for name in vim.fs.dir(copies_dir) do
+      if vim.endswith(name, ".new") then
+        return false
+      end
+    end
+    return true
+  end)
+  return select(2, marked())
+end
+
+function Editor:gone()
+  wait("end", function()
+    return vim.fn.jobwait({ self.job }, 0)[1] ~= -1
+  end)
+end
+
+function Editor:kill(signal)
+  uv.kill(self.pid, signal or "sigkill")
+  self:gone()
+end
+
+-- End it with a command, which can fail to answer because of that.
+function Editor:quit(command)
+  pcall(vim.rpcrequest, self.job, "nvim_command", command)
+  self:gone()
+end
+
+function M.no_copies()
+  wait("removal of " .. table.concat(M.copies(), " "), function()
+    return #M.copies() == 0
+  end)
+  return "none"
+end
+
+return M
+LUA
+
+# _case NAME EXPECTED LUA: a case with an empty state folder and work/a.txt of two lines. It
+# returns what is compared.
+_case() {
+  local result
+  result=$(cd "$root" && env HOME="$root" TEST_ROOT="$root" NVIM_TEST_BIN="$NVIM_TEST_BIN" \
+    XDG_STATE_HOME="$root/driver" "$NVIM_TEST_BIN" --headless -u NONE -i NONE -n \
+    --cmd "lua package.path = '$root/?.lua;' .. package.path" -c "lua
+      local t = require('drive')
+      t.clear() t.write('a.txt', 'one\ntwo\n')
+      local ok, result = pcall(function() $3 end)
+      io.stdout:write(tostring(result))" -c 'qall!' 2>&1)
+  _assert_eq "unsaved text: $1" "$2" "$result"
+}
+
+echo ""
+echo "=== unsaved text ==="
+
+for signal in sigkill sigterm sighup; do
+  _case "comes back after $signal, as unsaved" "Xone|two+ a.txt" "
+    t.edit('a.txt'):type('iX'):kill('$signal')
+    local e = t.edit('a.txt')
+    return e:text() .. ' ' .. e:said():match('Unsaved text of (%S+) is back')"
+done
+
+_case "never writes the file itself" $'one\ntwo\n.' "
+  t.edit('a.txt'):type('iX'):kill()
+  t.edit('a.txt'):quit('qall!')
+  return (t.disk('a.txt')) .. '.'"
+
+_case "one undo drops it" "one|two none" "
+  t.edit('a.txt'):type('iX'):kill()
+  local e = t.edit('a.txt')
+  e:keys('u')
+  return e:text() .. ' ' .. t.no_copies()"
+
+_case "redo after that keeps it again" "Xone|two+" "
+  t.edit('a.txt'):type('iX'):kill()
+  local e = t.edit('a.txt')
+  e:keys('u')
+  t.no_copies()
+  e:type('<C-r>'):kill()
+  return t.edit('a.txt'):text()"
+
+_case "the text that came back survives the next death, too" "XYone|two+ 1" "
+  t.edit('a.txt'):type('iX'):kill()
+  t.edit('a.txt'):type('aY'):kill()
+  local e = t.edit('a.txt')
+  return e:text() .. ' ' .. #t.copies()"
+
+for command in 'write' 'edit!' 'bdelete!' 'saveas! other.txt'; do
+  _case ":$command drops the copy" none "
+    local e = t.edit('a.txt'):type('iX')
+    e:lua('vim.cmd(...)', '$command')
+    return t.no_copies()"
+done
+
+for command in 'quit!' 'qall!' 'cquit' 'wq' 'xall'; do
+  _case ":$command leaves no copy" none "
+    t.edit('a.txt'):type('iX'):quit('$command')
+    return t.no_copies()"
+done
+
+_case "a quit without a terminal is no decision" "Xone|two+" "
+  local e = t.edit('a.txt'):type('iX')
+  e:lua('uis = {}')
+  e:quit('qall!')
+  return t.edit('a.txt'):text()"
+
+_case "text of the last moment is kept when the terminal is gone" "Xone|two+" "
+  local e = t.edit('a.txt')
+  pcall(e.lua, e, [[
+    vim.api.nvim_feedkeys('iX', 'xt', false)
+    uis = {}
+    vim.cmd('qall!')
+  ]])
+  e:gone()
+  return t.edit('a.txt'):text()"
+
+_case ":write to another file keeps the copy" "Xone|two+" "
+  local e = t.edit('a.txt'):type('iX')
+  e:lua('vim.cmd(...)', 'write! other.txt')
+  e:kill()
+  return t.edit('a.txt'):text()"
+
+_case "a file that has changed since is shown as it is" "new|two There is other unsaved text of a.txt 1" "
+  t.edit('a.txt'):type('iX'):kill()
+  t.write('a.txt', 'new\ntwo\n')
+  local e = t.edit('a.txt')
+  return e:text() .. ' ' .. e:said():match('There .*a.txt') .. ' ' .. #t.copies()"
+
+_case ":UnsavedText shows the copy, and with ! drops it" "Xone|two 2 true none" "
+  t.edit('a.txt'):type('iX'):kill()
+  t.write('a.txt', 'new\ntwo\n')
+  local e = t.edit('a.txt')
+  e:lua('vim.cmd(\"UnsavedText\")')
+  local shown = e:text() .. ' ' .. e:lua('return vim.fn.winnr(\"\$\")') .. ' ' .. tostring(e:lua('return vim.wo.diff'))
+  e:lua('vim.cmd(\"close | UnsavedText!\")')
+  return shown .. ' ' .. t.no_copies()"
+
+_case "a copy that is the same as the file goes without a word" "Xone|two  none" "
+  t.edit('a.txt'):type('iX'):kill()
+  t.write('a.txt', 'Xone\ntwo\n')
+  local e = t.edit('a.txt')
+  return e:text() .. ' ' .. e:said() .. ' ' .. t.no_copies()"
+
+_case "an editor that still runs keeps its text to itself" "one|two " "
+  local first = t.edit('a.txt'):type('iX')
+  local e = t.edit('a.txt')
+  return e:text() .. ' ' .. e:said()"
+
+_case "nor does its copy get too old" "1 Xone|two+" "
+  local first = t.edit('a.txt'):type('iX')
+  local file = '$root/state/nvim/unsaved-text/' .. t.copies()[1]
+  vim.uv.fs_utime(file, 1, 1)
+  t.edit('b.txt'):lua('vim.wait(100)')
+  local count = #t.copies()
+  -- Or the next editor could drop it before it looks.
+  vim.uv.fs_utime(file, os.time(), os.time())
+  first:kill()
+  return count .. ' ' .. t.edit('a.txt'):text()"
+
+_case "of two dead editors, the later text comes back, and the other stays" "one|twoY+ There is other 2" "
+  local first, second = t.edit('a.txt'), t.edit('a.txt')
+  first:type('iX')
+  vim.wait(1100)
+  second:type('GAY')
+  first:kill()
+  second:kill()
+  local e = t.edit('a.txt')
+  return e:text() .. ' ' .. e:said():match('There is other') .. ' ' .. #t.copies()"
+
+_case ":UnsavedText! drops only the text it has shown" "1 Xone|two" "
+  local first, second = t.edit('a.txt'), t.edit('a.txt')
+  first:type('iX')
+  vim.wait(1100)
+  second:type('GAY')
+  first:kill()
+  second:kill()
+  t.write('a.txt', 'new\n')
+  local e = t.edit('a.txt')
+  e:lua('vim.cmd(\"UnsavedText!\")')
+  assert(vim.wait(5000, function() return #t.copies() == 1 end))
+  e:lua('vim.cmd(\"UnsavedText\")')
+  return #t.copies() .. ' ' .. e:text()"
+
+_case "a write-protected file is shown as it is, and says so" "one|two There is other unsaved text of a.txt" "
+  t.edit('a.txt'):type('iX'):kill()
+  vim.uv.fs_chmod('$root/work/a.txt', 292)
+  local e = t.edit('a.txt')
+  local result = e:text() .. ' ' .. e:said():match('There .*a.txt')
+  vim.uv.fs_chmod('$root/work/a.txt', 420)
+  return result"
+
+_case "every change of a file that is not in this window is kept" "ZYXone" "
+  t.write('b.txt', 'one\n')
+  local e = t.edit('a.txt')
+  e:lua([[
+    _G.buf = vim.fn.bufadd('b.txt')
+    vim.fn.bufload(buf)
+  ]])
+  for _, key in ipairs({ 'X', 'Y', 'Z' }) do
+    e:lua('vim.api.nvim_buf_set_text(buf, 0, 0, 0, 0, { ... })', key)
+    e:pass()
+  end
+  e:kill()
+  return (t.edit('b.txt'):text():gsub('%+', ''))"
+
+_case "a place that was asked for stays" "2 1" "
+  local e = t.edit('a.txt')
+  e:type('GoX'):kill()
+  t.edit('a.txt', '+1'):kill()
+  local asked = t.edit('a.txt', '+2'):lua('return vim.fn.line(\".\")')
+  return asked .. ' ' .. #t.copies()"
+
+_case "text that is typed after the file was loaded again is kept" "XYnew+ YZone|two+" "
+  local e = t.edit('a.txt')
+  t.write('a.txt', 'new\n')
+  e:lua('vim.cmd(\"checktime\")')
+  assert(vim.wait(5000, function() return e:text() == 'new' end), e:text())
+  e:type('iX')
+  e:type('aY'):kill()
+  local first = t.edit('a.txt')
+  local text = first:text()
+  first:quit('qall!')
+  t.write('a.txt', 'one\ntwo\n')
+  e = t.edit('a.txt')
+  e:keys('iX')
+  e:lua('vim.cmd(\"edit!\")')
+  e:type('iY')
+  e:type('aZ'):kill()
+  return text .. ' ' .. t.edit('a.txt'):text()"
+
+_case "text that is typed after the file was closed and opened again is kept" "XYone|two+" "
+  local e = t.edit('a.txt')
+  e:lua('vim.cmd(\"edit b.txt | bdelete a.txt | edit a.txt\")')
+  e:type('iX')
+  e:type('aY'):kill()
+  return t.edit('a.txt'):text()"
+
+for command in 'write! named.txt' 'file named.txt'; do
+  _case "a new text is kept once it has a name (:$command)" "XYZ+" "
+    os.remove('$root/work/named.txt')
+    local e = t.edit('a.txt')
+    e:lua('vim.api.nvim_win_set_buf(0, vim.api.nvim_create_buf(true, false))')
+    e:keys('iX')
+    e:lua('vim.cmd(...)', '$command')
+    e:type('aY')
+    e:type('aZ'):kill()
+    return t.edit('named.txt'):text()"
+done
+
+_case ":UnsavedText! also drops the text from the window that shows it" none "
+  t.edit('a.txt'):type('iX'):kill()
+  t.write('a.txt', 'new\ntwo\n')
+  local e = t.edit('a.txt')
+  e:lua('vim.cmd(\"UnsavedText\") vim.cmd(\"UnsavedText!\")')
+  return t.no_copies()"
+
+_case "the last text wins over a copy that is still being written" "XYone|two+" "
+  local e = t.edit('a.txt')
+  e:lua('is_slow = true')
+  e:keys('iX')
+  assert(vim.wait(5000, function() return e:lua('return is_waiting') end))
+  pcall(e.lua, e, [[
+    vim.api.nvim_feedkeys('aY', 'xt', false)
+    uis = {}
+    vim.api.nvim_create_autocmd('VimLeavePre', { callback = function()
+      is_slow = false
+      vim.wait(100)
+    end })
+    vim.cmd('qall!')
+  ]])
+  e:gone()
+  return t.edit('a.txt'):text()"
+
+# The disk is slow, and the text is saved or dropped while its copy is written.
+for command in 'write' 'undo' 'edit!' 'quit!' 'wq'; do
+  _case ":$command while a copy is written leaves none" "0" "
+    local e = t.edit('a.txt')
+    e:lua('is_slow = true')
+    e:keys('iX')
+    assert(vim.wait(5000, function() return e:lua('return is_waiting') end))
+    e:lua('vim.defer_fn(function() is_slow = false end, 30)')
+    if ('$command'):find('q') then
+      e:quit('$command')
+    else
+      e:lua('vim.cmd(...)', '$command')
+      e:lua('vim.wait(5000, function() return not is_slow end)')
+      e:pass()
+    end
+    for name in vim.fs.dir('$root/state/nvim/unsaved-text') do
+      if not name:find('%.new\$') then return name end
+    end
+    return 0"
+done
+
+_case "text that nobody wanted is mentioned once" "true false Xone|two" "
+  t.edit('a.txt'):type('iX'):kill()
+  t.write('a.txt', 'new\ntwo\n')
+  local e = t.edit('a.txt')
+  local first = e:said():find('There is other') ~= nil
+  e:kill()
+  e = t.edit('a.txt')
+  local second = e:said():find('There is other') ~= nil
+  e:lua('vim.cmd(\"UnsavedText\")')
+  return tostring(first) .. ' ' .. tostring(second) .. ' ' .. e:text()"
+
+_case "text that came back is not saved unasked under another name either" "false true" "
+  t.edit('a.txt'):type('iX'):kill()
+  local e = t.edit('a.txt')
+  e:lua('vim.cmd(\"file other-name.txt\")')
+  local held = e:lua('return vim.o.autowrite')
+  e:lua('vim.cmd(\"write!\")')
+  return tostring(held) .. ' ' .. tostring(e:lua('return vim.o.autowrite'))"
+
+_case "a shell command does not save text that came back, but saves typed text" $'one\ntwo\n| Yone\ntwo\n|' "
+  t.edit('a.txt'):type('iX'):kill()
+  local e = t.edit('a.txt')
+  e:lua('vim.cmd(\"silent !true\")')
+  local back = (t.disk('a.txt'))
+  e:keys('u')
+  t.no_copies()
+  e:type('iY')
+  e:lua('vim.cmd(\"silent !true\")')
+  return back .. '| ' .. (t.disk('a.txt')) .. '|'"
+
+_case ":saveas takes the unsaved text along" "XYone|two+" "
+  local e = t.edit('a.txt')
+  e:type('iX')
+  e:lua('vim.cmd(\"saveas! other.txt\")')
+  e:type('aY')
+  e:kill()
+  return t.edit('other.txt'):text()"
+
+_case "after a save, the saved file is what the next text belongs to" "XYone|two+" "
+  local e = t.edit('a.txt'):type('iX')
+  e:lua('vim.cmd(\"write\")')
+  e:type('aY')
+  e:kill()
+  return t.edit('a.txt'):text()"
+
+_case "a text over the limit gets no copy, and says so once" "0 1" "
+  local e = t.edit('a.txt')
+  e:lua([[vim.api.nvim_buf_set_lines(0, 0, 0, false, { ('x'):rep(11 * 1024 * 1024) })]])
+  local count = e:pass()
+  e:keys('iX')
+  e:pass()
+  local _, said = e:said():gsub('too large', '')
+  return count .. ' ' .. said"
+
+_case "a process number that is in use again hides nothing" "Xone|two+" "
+  -- Linux counts the start of a process in steps of 10 ms, and macOS of a second.
+  vim.wait(vim.uv.fs_stat('/proc/self/stat') and 50 or 1100)
+  t.edit('a.txt'):type('iX'):kill()
+  local file = '$root/state/nvim/unsaved-text/' .. t.copies()[1]
+  local lines = vim.fn.readfile(file)
+  local header = vim.json.decode(lines[1])
+  assert(header.start)
+  header.pid = vim.uv.os_getpid()
+  lines[1] = vim.json.encode(header)
+  vim.fn.writefile(lines, file, 'b')
+  return t.edit('a.txt'):text()"
+
+_case "a new file that was never saved comes back" "X+ none" "
+  t.edit('new.txt'):type('iX'):kill()
+  return t.edit('new.txt'):text() .. ' ' .. (t.disk('new.txt'))"
+
+_case "a hidden edit is kept, and waits until the file is shown" "one Xone+" "
+  local e = t.edit('a.txt')
+  t.write('b.txt', 'one\n')
+  e:lua([[
+    local buf = vim.fn.bufadd('b.txt')
+    vim.fn.bufload(buf)
+    vim.api.nvim_buf_set_text(buf, 0, 0, 0, 0, { 'X' })
+  ]])
+  assert(vim.wait(5000, function() return #t.copies() == 1 end))
+  e:kill()
+  e = t.edit('a.txt')
+  local hidden = e:lua([[
+    local buf = vim.fn.bufadd('b.txt')
+    vim.fn.bufload(buf)
+    vim.wait(50)
+    return vim.api.nvim_buf_get_lines(buf, 0, -1, false)[1]
+  ]])
+  e:lua('vim.cmd(\"buffer b.txt\") vim.wait(50)')
+  return hidden .. ' ' .. e:text()"
+
+_case "a script and a read-only view get the file as it is" $'ONE\ntwo\n one|two 1' "
+  t.edit('a.txt'):type('iX'):kill()
+  local view = t.edit('a.txt', '-R'):text()
+  local e = t.edit('a.txt', '--cmd', 'autocmd VimEnter * ++once lua uis = {}')
+  e:lua('vim.cmd(\"edit!\") vim.wait(50)')
+  e:keys('gUU')
+  e:quit('wq')
+  return (t.disk('a.txt')) .. ' ' .. view .. ' ' .. #t.copies()"
+
+_case "odd bytes and line ends come back" "$(printf 'true true')" "
+  local text = 'a\\\\0b\\\\nc\\\\r\\\\n\\\\255\\\\n\\\\nd'
+  t.write('a.txt', load('return \"' .. text:gsub('\\\\\\\\\\\\\\\\', '\\\\\\\\') .. '\"')())
+  local e = t.edit('a.txt'):type('Go+')
+  local before = e:text()
+  e:kill()
+  local after = t.edit('a.txt'):text()
+  return tostring(before == after) .. ' ' .. tostring(after:find('++', 1, true) ~= nil)"
+
+_case "only the user can read the copies" "700 600" "
+  t.edit('a.txt'):type('iX')
+  local dir = '$root/state/nvim/unsaved-text'
+  t.clear()
+  vim.fn.mkdir(dir, 'p')
+  vim.uv.fs_chmod(dir, 511)
+  t.edit('b.txt'):type('iX')
+  local function mode(path) return ('%o'):format(vim.uv.fs_stat(path).mode % 512) end
+  return mode(dir) .. ' ' .. mode(dir .. '/' .. t.copies()[1])"
+
+_case "a folder that cannot be written is said once, and typing goes on" "XYZone|two+ 1" "
+  vim.fn.mkdir('$root/state/nvim', 'p')
+  io.open('$root/state/nvim/unsaved-text', 'w'):close()
+  local e = t.edit('a.txt')
+  for _, key in ipairs({ 'iX', 'aY', 'aZ' }) do
+    e:keys(key)
+    e:lua('vim.wait(80)')
+  end
+  local _, count = e:said():gsub('cannot be kept', '')
+  return e:text() .. ' ' .. count"
+
+_case "old copies and halves go" "1" "
+  local dir = '$root/state/nvim/unsaved-text'
+  vim.fn.mkdir(dir, 'p')
+  for name, days in pairs({ old = 31, fresh = 29, ['half.new'] = 2 }) do
+    io.open(dir .. '/' .. name, 'w'):close()
+    local time = os.time() - days * 24 * 60 * 60
+    vim.uv.fs_utime(dir .. '/' .. name, time, time)
+  end
+  t.edit('a.txt'):lua('vim.wait(100)')
+  local names = {}
+  for name in vim.fs.dir(dir) do names[#names + 1] = name end
+  return #names .. (names[1] == 'fresh' and '' or ' wrong')"
+
+# No copy, by name. The last ones are ordinary files with similar names.
+_case "files that may hold secrets get no copy" \
+  "tokenizer.json token.rs password.tsx test_password_reset.py keyboard.txt environment.md secrets/load.py credentials_provider.py" "
+  local names = { '.env', '.env.local', 'prod.env', '.envrc', '.netrc', '.npmrc', '.pgpass', 'id_ed25519',
+    'server.pem', 'server.key', 'all.kdbx', 'x.gpg', 'secrets.yaml', 'db-password.txt', 'api_token', 'credentials',
+    'credentials.json', 'main.tfvars', '.ssh/config', '.aws/config', '.kube/config', '.gnupg/gpg.conf',
+    '.config/gcloud/x', '.ssh/run.sh', 'secrets/prod.yaml', 'kubeconfig', 'api_key.txt', 'id_rsa.bak',
+    'server.key.bak', 'terraform.tfstate.backup', 'x.auto.tfvars.json', 'accessToken.json', 'mysecrets.yaml',
+    'auth.json', 'service-account.json', 'vault.yml', 'wg0.conf', '.authinfo', 'passphrase.txt', '.env_local',
+    'secrets.py', 'passwords.md', 'tokens.md', 'SERVER.PEM',
+    'wifi-passwords.md', 'api-tokens.md', 'my-secrets.sh', 'secrets.local.sh', 'aws_credentials.sh', 'credentials_local.py',
+    '.secrets.zsh', '.secrets.py', '.envrc.local', '.netrc.local', 'wifi.nmconnection', 'pgpass', 'id_rsa.txt', '.mcp.json', 'tokenizer.json', 'token.rs', 'password.tsx',
+    'test_password_reset.py', 'keyboard.txt', 'environment.md', 'secrets/load.py',
+    'credentials_provider.py' }
+  local e = t.edit('a.txt')
+  for _, name in ipairs(names) do
+    t.write(name, 'one\n')
+    e:lua([[
+      local buf = vim.fn.bufadd(...)
+      vim.fn.bufload(buf)
+      vim.api.nvim_buf_set_lines(buf, 0, 0, false, { 'X' })
+    ]], name)
+  end
+  e:pass()
+  local has_copy, kept = {}, {}
+  for _, copy in ipairs(t.copies()) do
+    local header = vim.fn.readfile('$root/state/nvim/unsaved-text/' .. copy)[1]
+    has_copy[vim.json.decode(header).path:match('/work/(.*)')] = true
+  end
+  for _, name in ipairs(names) do
+    kept[#kept + 1] = has_copy[name] and name or nil
+  end
+  return table.concat(kept, ' ')"
+
+_case "nor does a link to one, or a file in a folder for temporary files" "0 true false true false" "
+  t.write('.env', 'one\n')
+  vim.uv.fs_symlink('$root/work/.env', '$root/work/link.txt')
+  local e = t.edit('link.txt')
+  e:keys('iX')
+  local count = e:pass()
+  package.path = vim.env.TEST_CONFIG .. '/lua/?.lua;' .. package.path
+  local files = require('config.private-files')
+  return count .. ' ' .. tostring(files.is_temporary('/tmp/edit-1.txt')) .. ' '
+    .. tostring(files.is_temporary('/home/someone/tmp/a.txt')) .. ' '
+    .. tostring(files.is_temporary('/home/someone/a/.git/COMMIT_EDITMSG')) .. ' '
+    .. tostring(files.is_temporary('/home/someone/a/.git/config'))"
+
+_test_summary

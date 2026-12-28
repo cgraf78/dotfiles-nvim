@@ -34,6 +34,7 @@ vim.opt.writebackup = false
 vim.opt.swapfile = false
 -- Here rather than in autocmds.lua, which can load after the first file.
 require("config.private-files").setup()
+require("config.unsaved-text").setup()
 
 -- A language server that stops takes its messages with it. The tab line, Trouble, and
 -- Checkrun's findings would then be drawn again, for a screen that is about to go: with

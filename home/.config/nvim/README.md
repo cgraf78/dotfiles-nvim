@@ -58,6 +58,12 @@ fallback through `fallback(fn, ...)` so it does not forward again, and an
 overlay that knows its whole host is remote can set
 `vim.g.remote_open_assume_remote = true` to skip the per-session check.
 
+`lua/config/unsaved-text.lua` keeps a private copy of unsaved text in Neovim's
+state folder, and the next editor that shows the file puts it back, marked as
+unsaved, when the first one has died. Files that may hold secrets, by the names
+in `lua/config/private-files.lua`, get no copy. `:UnsavedText` shows a copy whose
+file has changed since, and `:UnsavedText!` drops it.
+
 `lua/config/clipboard.lua` gives terminal sessions that have no clipboard
 tool a copy-only OSC 52 clipboard: SSH or Eternal Terminal sessions outside
 tmux, and root shells from `sudo su` inside tmux, where sudo drops `TMUX` but
