@@ -293,9 +293,12 @@ for _, key in ipairs({ "<Del>", "<BS>" }) do
   map("s", key, selection.command('"_d'), { desc = "Delete selection" })
 end
 -- `P` pastes before cursor (VSCode inserts at cursor, not after it).
-map("n", "<C-v>", "P", { desc = "Paste at cursor" })
-map_selection_command("<C-v>", "P", { desc = "Paste at cursor" })
-map({ "n", "x" }, "p", paste.put_before, { expr = true, remap = true, desc = "Paste at cursor" })
+map("n", "<C-v>", paste.put, { desc = "Paste at cursor" })
+map("x", "<C-v>", paste.put_over("P"), { expr = true, desc = "Paste at cursor" })
+map("s", "<C-v>", paste.put_over(selection.command("P")), { expr = true, desc = "Paste at cursor" })
+-- The same through Yanky, for its history.
+map({ "n", "x" }, "p", paste.put_with_history, { desc = "Paste at cursor" })
+map({ "n", "x" }, "P", paste.put_with_history, { desc = "Paste at cursor" })
 -- Preserve Vim's visual-block entry point now that Ctrl-V is clipboard paste.
 map("n", "<C-q>", "<C-v>", { desc = "Visual block" })
 

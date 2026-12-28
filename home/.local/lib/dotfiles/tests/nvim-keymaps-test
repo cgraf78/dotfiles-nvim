@@ -655,18 +655,56 @@ result=$(_nvim_vscode_keys '
 _assert_eq "paste: p puts before the cursor, with its count, without Yanky" "aXYZXYZb" "$result"
 
 # lazy.nvim loads a plugin when its module is first required; a preload hook
-# stands in for that, registering the <Plug> map only once `p` asks for Yanky.
+# stands in for that. Yanky puts for `p` and `P`, and again for each step of a cycle.
 result=$(_nvim_vscode_keys '
-  package.preload["yanky"] = function()
-    vim.keymap.set({ "n", "x" }, "<Plug>(YankyPutBefore)", function()
-      print("yanky-put-before:" .. vim.v.register)
-    end)
-    return {}
+  local last
+  local function put(state)
+    vim.cmd(("silent normal! %s\"%s%dP"):format(state.is_visual and "gv" or "", state.register, state.count))
   end
-  vim.api.nvim_feedkeys("\"ap", "xt", false)
+  package.preload["yanky"] = function()
+    return {
+      put = function(type, is_visual, callback)
+        last = { register = vim.v.register, count = vim.v.count1, is_visual = is_visual, type = type, run = callback }
+        callback(last, put)
+      end,
+    }
+  end
+  local function cycle(text)
+    vim.cmd("silent normal! u")
+    vim.fn.setreg("\"", text)
+    last.run(last, put)
+  end
+  local after = {}
+  local function press(col, ...)
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { "m opq n" })
+    vim.api.nvim_win_set_cursor(0, { 1, col })
+    vim.fn.setreg("\"", "abc")
+    vim.fn.setreg("a", "A")
+    for _, key in ipairs({ ... }) do
+      vim.bo.undolevels = vim.bo.undolevels
+      if key:find("^cycle") then
+        cycle(key:sub(7))
+      else
+        vim.api.nvim_feedkeys(vim.keycode(key), "xt", false)
+      end
+    end
+    after[#after + 1] = vim.api.nvim_get_current_line():gsub(" ", "_")
+  end
+  press(6, "\"ap")
+  after[#after + 1] = last.type .. last.register
+  press(6, "p", "p")
+  press(6, "P", "p", "<C-v>")
+  press(6, "p", "<C-v>", "P")
+  press(6, "2p", "3\"aP")
+  press(6, "p", "p", "cycle xy", "p")
+  press(6, "p", "p", "cycle xy", "cycle z", "p")
+  press(2, "ve", "p", "p")
+  press(2, "ve", "p", "cycle xy", "p")
+  print(table.concat(after, " "))
 ')
-_assert_eq "paste: p loads Yanky on demand and keeps the register" \
-  "yanky-put-before:a" "$result"
+_assert_eq "paste: p and P go through Yanky, and behind the paste before" \
+  "m_opq_An Pa m_opq_abcabcn m_opq_abcabcabcn m_opq_abcabcabcn m_opq_abcabcAAAn m_opq_abcxyxyn m_opq_abczzn m_abcabc_n m_xyxy_n" \
+  "$result"
 
 # Neovim cannot tell such a sequence from the Esc key before it has waited for the next
 # key: Insert mode then ends late, and which-key opens instead of leaving Visual mode.
@@ -1471,6 +1509,130 @@ result=$(_nvim_vscode_keys '
   print(table.concat(first, ":") .. " " .. table.concat(last, ":"))
 ')
 _assert_eq "paste: the marks are around a large paste" "1:0 2:2" "$result"
+
+# Several pastes in a row from Normal mode, whose cursor cannot be behind the last character.
+# `P` is the key, `T` a paste of the terminal, `B` a large one in pieces, and `=z` copies z.
+result=$(_nvim_vscode_keys '
+  local after = {}
+  local function press(line, col, keys, register, type)
+    vim.api.nvim_feedkeys(vim.keycode("<Esc><Esc>"), "xt", false)
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { line, "xy" })
+    vim.bo.undolevels = vim.bo.undolevels
+    vim.api.nvim_win_set_cursor(0, { 1, col })
+    vim.fn.setreg("\"", register or "abc", type or "v")
+    local text = vim.split(register or "abc", "\n")
+    for _, key in ipairs(vim.split(keys, " ")) do
+      if key == "T" then
+        vim.paste(vim.deepcopy(text), -1)
+      elseif key == "B" then
+        vim.paste({ "1" }, 1)
+        vim.paste({ "2", "3" }, 2)
+        vim.paste({ "" }, 3)
+      elseif key == "=z" then
+        vim.fn.setreg("\"", "z", "v")
+      else
+        vim.api.nvim_feedkeys(vim.keycode((key:gsub("P$", "<C-v>"))), "xt", false)
+      end
+      -- As the main loop does it, which also ends the undo step.
+      vim.api.nvim_exec_autocmds("CursorMoved", {})
+      vim.bo.undolevels = vim.bo.undolevels
+    end
+    after[#after + 1] = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "|"):gsub(" ", "_")
+  end
+  local function group(name)
+    after[#after] = (after[#after] or "") .. "\n" .. name
+  end
+  group("twice")
+  for _, way in ipairs({ "P P", "T T", "P T", "T P", "B B" }) do
+    press("", 0, way)
+    press("mn", 0, way)
+    press("mn", 1, way)
+  end
+  group("texts")
+  press("mn", 1, "P P", "a\nk")
+  press("mn", 1, "T T", "a\nk")
+  press("mn", 1, "P P", "a\n", "V")
+  press("mn", 1, "P P", "a\nk", "\22" .. "1")
+  press("", 0, "P P", "\195\164\195\182")
+  press("", 0, "T T", "\195\164\195\182")
+  press("", 0, "2P 2P", "ab")
+  group("over")
+  for _, way in ipairs({ "P P", "T T" }) do
+    press("m opq n", 2, "<C-S-Right> " .. way)
+    press("m opq", 2, "<S-End> " .. way)
+    press("m opq n", 2, "ve " .. way)
+    press("m opq n", 2, "V " .. way)
+  end
+  press("m opq n", 2, "ve T x")
+  press("m opq n", 2, "V T", "a\n")
+  after[#after + 1] = vim.trim(vim.fn.getreg("\""))
+  group("lines")
+  vim.bo.autoindent = true
+  press("  mn", 3, "V T")
+  press("  mn", 3, "V T", "a\nk\n")
+  press("mn", 1, "V T T", "a\n")
+  press("mn", 1, "j V T T", "a\n")
+  for _, way in ipairs({ "P =z P", "V P =z P", "ve P =z P" }) do
+    press("mn", 0, way, "a\n", "V")
+  end
+  press("mn", 1, "P =z P", "a\n", "V")
+  press("mn", 1, "P =z P", "a\nk", "\22" .. "1")
+  press("mn", 1, "Vjzfzcj P =z P", "a\n", "V")
+  vim.cmd("normal! zE")
+  group("typing")
+  press("mn", 1, "i<C-o><C-v>Z")
+  press("mn", 1, "i<C-o><C-v>Z", "a\nk")
+  press("mn", 1, "\"=1+1<CR>P P")
+  group("between")
+  for _, way in ipairs({ "P", "T" }) do
+    press("", 0, way .. " 0 " .. way)
+    press("", 0, way .. " h l " .. way)
+    press("", 0, way .. " rz " .. way)
+    press("", 0, way .. " j " .. way)
+    press("", 0, way .. " " .. way .. " u")
+    press("", 0, way .. " " .. way .. " u u")
+  end
+  press("", 0, "P P j0 .")
+  press("mn", 0, "P <Esc> P")
+  press("", 0, "")
+  vim.paste({ "one" }, -1)
+  vim.paste({ "two" }, -1)
+  vim.cmd("silent undo")
+  after[#after + 1] = vim.api.nvim_get_current_line()
+  vim.bo.modifiable = false
+  vim.api.nvim_feedkeys(vim.keycode("<C-v>"), "xt", false)
+  after[#after + 1] = vim.api.nvim_exec2("messages", { output = true }).output:match("E21[^\n]*$") and "E21" or "none"
+  vim.fn.setreg("q", vim.keycode("<C-v>") .. ":let g:went_on = 1\r")
+  vim.api.nvim_feedkeys("@q", "xt", false)
+  after[#after + 1] = vim.g.went_on and "macro" or "stop"
+  after[#after + 1] = vim.wo.virtualedit == "" and vim.fn.mode() or "changed"
+  print("\n" .. table.concat(after, " "))
+')
+_assert_eq "paste: several in a row go one behind the other" "\
+abcabc|xy abcabcmn|xy mabcabcn|xy abcabc|xy abcabcmn|xy mabcabcn|xy abcabc|xy abcabcmn|xy mabcabcn|xy\
+ abcabc|xy abcabcmn|xy mabcabcn|xy 12|312|3|xy 12|312|3mn|xy m12|312|3n|xy
+texts ma|ka|kn|xy ma|ka|kn|xy a|a|mn|xy maan|xkky äöäö|xy äöäö|xy abababab|xy
+over m_abcabc_n|xy m_abcabc|xy m_abcabc_n|xy abcabc|xy m_abcabc_n|xy m_abcabc|xy m_abcabc_n|xy abcabc|xy m_ab_n|xy a|xy a
+lines abc|xy a|k|xy a|a|xy mn|a|a| a|zmn|xy a|zxy |a|z|xy a|zmn|xy mzan|xky a|zmn|xy
+typing mabcZn|xy ma|kZn|xy m2abcn|xy
+between abcabc|xy ababcc|xy ababcz|xy abc|xabcy abc|xy |xy abcabc|xy ababcc|xy ababcz|xy abc|xabcy abc|xy |xy\
+ abcabc|abcxy abcabcmn|xy |xy one E21 stop n" "$(tail -6 <<<"$result")"
+
+# Neovim calls the register `"` before its first command, also when the clipboard is meant.
+result=$(_nvim_vscode_keys '
+  vim.g.clipboard = {
+    name = "test",
+    copy = { ["+"] = function() end, ["*"] = function() end },
+    paste = {
+      ["+"] = function() return { { "copied" }, "v" } end,
+      ["*"] = function() return { { "copied" }, "v" } end,
+    },
+  }
+  vim.o.clipboard = "unnamedplus"
+  vim.api.nvim_feedkeys(vim.keycode("<C-v>"), "xt", false)
+  print(vim.api.nvim_get_current_line())
+')
+_assert_eq "paste: Ctrl-V as the first key takes the clipboard" "copied" "$result"
 
 result=$(_nvim_vscode_keys '
   local got = vim.fn.tempname()

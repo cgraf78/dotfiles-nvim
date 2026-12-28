@@ -35,6 +35,8 @@ Ctrl-F find, and F2/F12 LSP aliases:
   of its prompt.
 - With a selection made with Shift or the mouse, Left and Right go to its start and
   end, and Up and Down go on from there.
+- Ctrl-V, `p`, `P`, and a paste of the terminal put text at the cursor, also in Normal
+  mode, and right after another paste behind that one.
 - Every letter and Space replaces such a selection at once. Commands that begin
   with Space, such as `<leader>sr` to replace it in the file, need `v`.
 - Deleting or typing over a selection made with Shift or the mouse leaves the
