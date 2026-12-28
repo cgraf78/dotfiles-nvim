@@ -47,4 +47,12 @@ return {
       { "p", false, mode = { "n", "x" } },
     },
   },
+
+  -- Ctrl-Y is redo in Insert mode, too. blink.cmp maps its keys in each buffer, which
+  -- would win. Enter and Tab accept a completion.
+  {
+    "saghen/blink.cmp",
+    optional = true,
+    opts = { keymap = { ["<C-y>"] = false } },
+  },
 }

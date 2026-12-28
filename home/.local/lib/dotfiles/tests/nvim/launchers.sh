@@ -33,13 +33,13 @@ SHDEPS
 
   cat >"$nvim_launcher_home/.local/share/neovim/neovim/bin/nvim" <<'MOCK'
 #!/usr/bin/env bash
-printf 'real:%s:%s\n' "$PWD" "$*"
+printf 'real:%s:%s\n' "$PWD" "$#:$*"
 MOCK
   chmod +x "$nvim_launcher_home/.local/share/neovim/neovim/bin/nvim"
 
   cat >"$nvim_launcher_provider" <<'MOCK'
 termnav_nvim_try_reuse() {
-  printf 'provider:%s:%s\n' "$PWD" "$*"
+  printf 'provider:%s:%s\n' "$PWD" "$#:$*"
   [[ "${NVIM_TEST_REUSE:-0}" == 1 ]]
 }
 MOCK
@@ -51,7 +51,7 @@ MOCK
       NVIM_TEST_REUSE=1 "$launcher" src/app.lua
   )
   _assert_eq "nvim launcher: delegates pane reuse to Termnav in the caller cwd" \
-    "provider:$nvim_launcher_cwd:src/app.lua" "$result"
+    "provider:$nvim_launcher_cwd:1:src/app.lua" "$result"
 
   nvim_reuse_home=$(_tmpdir)
   _nvim_launcher_test_shdeps "$nvim_reuse_home"
@@ -63,7 +63,7 @@ MOCK
       NVIM_TEST_REUSE=1 "$launcher" src/app.lua
   )
   _assert_eq "nvim launcher: provider success does not require a fallback binary" \
-    "provider:$nvim_launcher_cwd:src/app.lua" "$result"
+    "provider:$nvim_launcher_cwd:1:src/app.lua" "$result"
 
   result=$(
     cd "$nvim_launcher_cwd" || exit
@@ -71,7 +71,7 @@ MOCK
       NVIM_LAUNCHER_PROVIDER="$nvim_launcher_provider" \
       "$launcher" src/app.lua
   )
-  expected=$(printf 'provider:%s:src/app.lua\nreal:%s:src/app.lua' \
+  expected=$(printf 'provider:%s:1:src/app.lua\nreal:%s:1:src/app.lua' \
     "$nvim_launcher_cwd" "$nvim_launcher_cwd")
   _assert_eq "nvim launcher: provider refusal falls back to real nvim in the caller cwd" \
     "$expected" "$result"
@@ -82,10 +82,15 @@ MOCK
       NVIM_LAUNCHER_PROVIDER="$nvim_launcher_provider" \
       "$launcher" --headless 'src/file with spaces.lua'
   )
-  expected=$(printf 'provider:%s:--headless src/file with spaces.lua\nreal:%s:--headless src/file with spaces.lua' \
+  expected=$(printf 'provider:%s:2:--headless src/file with spaces.lua\nreal:%s:2:--headless src/file with spaces.lua' \
     "$nvim_launcher_cwd" "$nvim_launcher_cwd")
   _assert_eq "nvim launcher: forwards the complete argv to Termnav and real nvim" \
     "$expected" "$result"
+
+  nvim_missing_rc=0
+  (cd "$nvim_launcher_cwd" && HOME="$nvim_reuse_home" PATH="$nvim_reuse_path" \
+    NVIM_LAUNCHER_PROVIDER="$nvim_launcher_provider" "$launcher" src/app.lua) >/dev/null 2>&1 || nvim_missing_rc=$?
+  _assert_eq "nvim launcher: without an editor it fails" 127 "$nvim_missing_rc"
 
   nvim_missing_rc=0
   nvim_missing_output=$(

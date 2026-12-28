@@ -21,8 +21,8 @@ local last_macro =
   [[reg_recorded() == "" ? "<Esc>" : mode() ==# "V" ? ":normal! @" .. reg_recorded() .. "<CR>" : "@" .. reg_recorded()]]
 map({ "n", "x" }, "Q", last_macro, { expr = true, silent = true, desc = "Repeat last macro" })
 
--- Yank history. tmux forwards Ctrl-Shift-v as Esc[778899~ so it does not
--- fall through to tmux's plain Ctrl-v paste binding.
+-- Yank history. In tmux this key arrives as it is, through extended keys. Do not map a
+-- sequence that begins with Esc for it: every Esc would then wait for the next key.
 local function open_yank_history()
   -- LazyVim.pick.picker can be nil (no picker resolved yet / minimal session);
   -- guard so <C-S-v> falls through to the YankyRingHistory command instead of
@@ -37,15 +37,12 @@ local function open_yank_history()
   end
 end
 map({ "n", "x", "i" }, "<C-S-v>", open_yank_history, { desc = "Open Yank History" })
-map(
-  { "n", "x", "i" },
-  vim.keycode("<Esc>") .. "[778899~",
-  open_yank_history,
-  { desc = "Open Yank History" }
-)
 
--- Join lines without cursor jump
-map("n", "J", "mzJ`z", { desc = "Join lines (keep cursor)" })
+-- Join lines without cursor jump. As keys, so that a `J` that fails says why and ends a macro, as Neovim's own does.
+map("n", "J", function()
+  local cursor = vim.api.nvim_win_get_cursor(0)
+  return ("J<Cmd>call cursor(%d, %d)<CR>"):format(cursor[1], cursor[2] + 1)
+end, { expr = true, desc = "Join lines (keep cursor)" })
 
 -- Termnav installed its mappings during the earlier autocmd phase. LazyVim's
 -- VeryLazy defaults load this file later, so refresh only the mappings here;

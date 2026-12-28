@@ -3,7 +3,6 @@
 set -u
 . "${BASH_SOURCE[0]%/*}/nvim/helpers.sh" || exit 1
 fragment=$DOT_TEST_SOURCE_HOME/.config/tmux/conf.d/20-editor.conf
-fragment_content=$(<"$fragment")
 
 # The server, its panes, and every run-shell child inherit this environment.
 # A bare `new-session` would start the caller's login shell, which loads live
@@ -54,26 +53,16 @@ fi
 tmux_state >"$state_dir/after"
 
 help_keys=$(tmux_cmd list-keys -N)
-for description in 'Open a file or link in Neovim' \
-  'Paste through the editor terminal integration'; do
-  _assert_contains "tmux editor: help shows $description" "$description" "$help_keys"
-done
+_assert_contains 'tmux editor: help shows Open a file or link in Neovim' \
+  'Open a file or link in Neovim' "$help_keys"
 
-root_keys=$(tmux_cmd list-keys -T root | sed -E 's/^bind-key[[:space:]]+-T /bind-key -T /')
 prefix_keys=$(tmux_cmd list-keys -T prefix | sed -E 's/^bind-key[[:space:]]+-T /bind-key -T /')
-clipboard_paste=$(printf '%s\n' "$root_keys" |
-  grep -F 'send-keys Escape [778899~' || true)
 open_link=$(printf '%s\n' "$prefix_keys" | grep 'bind-key -T prefix e ' || true)
 
 _assert_contains 'tmux editor runtime opens prompted links through the Nvim adapter' \
   'termnav nvim open link' "$open_link"
-_assert_contains 'tmux editor runtime keeps the clipboard paste protocol' \
-  'send-keys Escape [778899~' "$clipboard_paste"
-_assert_contains 'tmux editor source assigns the clipboard protocol to C-S-v' \
-  "bind -N \"Paste through the editor terminal integration\" -n C-S-v send-keys Escape '[778899~'" "$fragment_content"
-
 # Mouse mode and pane, tab, and link routing are base policy, so the fragment
-# may add exactly its two Neovim keys and change nothing else: no option, no
+# may add exactly its one Neovim key and change nothing else: no option, no
 # environment variable, and no other binding. A redefinition here would
 # silently override base on every editor host.
 # Lines of the first snapshot missing from the second. awk rather than comm:
@@ -82,12 +71,15 @@ only_in() {
   awk 'FILENAME == ARGV[1] { seen[$0] = 1; next } !($0 in seen)' "$2" "$1"
 }
 removed=$(only_in "$state_dir/before" "$state_dir/after")
-# tmux before 3.5 lists the Ctrl-Shift-V key as S-C-v.
-added=$(only_in "$state_dir/after" "$state_dir/before" |
-  awk '{ key = $4; if (key == "S-C-v") key = "C-S-v"; print $1, $2, $3, key }')
+added=$(only_in "$state_dir/after" "$state_dir/before" | awk '{ print $1, $2, $3, $4 }')
 _assert_eq 'tmux editor fragment removes or changes nothing from tmux defaults' '' "$removed"
-_assert_eq 'tmux editor fragment adds only its two Neovim keys' \
-  $'bind-key -T prefix e\nbind-key -T root C-S-v' "$(LC_ALL=C sort <<<"$added")"
+_assert_eq 'tmux editor fragment adds only its Neovim key' 'bind-key -T prefix e' "$added"
+
+# A server that runs since before Neovim read Ctrl-Shift-V itself loads the fragment again.
+tmux_cmd bind -n C-S-v send-keys Escape '[778899~'
+tmux_cmd source-file "$fragment" 2>/dev/null
+_assert_not_contains 'tmux editor fragment gives Ctrl-Shift-V back to the pane' \
+  '778899' "$(tmux_cmd list-keys -T root)"
 
 tmux_cmd kill-server >/dev/null 2>&1 || true
 nvim_test_finish
