@@ -2291,4 +2291,33 @@ result=$(_nvim_lua '
 _assert_eq "start: options of the keys, and the plugins wait for an update" \
   "exclusive unnamedplus wait,log,plugins" "$result"
 
+# LazyVim applies its options when the first file is opened, before or after ours.
+result=$(_nvim_lua '
+  local of_lazyvim = {
+    virtual_text = { spacing = 4, source = "if_many" },
+    signs = { text = { "icon" } },
+    severity_sort = true,
+  }
+  local opts = { diagnostics = vim.deepcopy(of_lazyvim) }
+  for _, spec in ipairs(dofile(vim.env.NVIM_TEST_LUA_DIR .. "/plugins/editor.lua")) do
+    if spec[1] == "neovim/nvim-lspconfig" then
+      spec.opts(nil, opts)
+    end
+  end
+  local function applied()
+    local config = vim.diagnostic.config()
+    return ("%s %s %s"):format(
+      vim.inspect(config.virtual_text, { newline = "", indent = "" }), config.signs.text[1], config.float.border)
+  end
+  local setup = require("config.diagnostics").setup
+  setup()
+  vim.diagnostic.config(opts.diagnostics)
+  local ours_first = applied()
+  vim.diagnostic.config(of_lazyvim)
+  setup()
+  print(tostring(ours_first == applied()) .. " " .. ours_first)
+')
+_assert_eq "diagnostics: only errors at the line, and icons as marks, in either order" \
+  'true {prefix = "●",severity = {min = 1},source = "if_many",spacing = 2} icon rounded' "$result"
+
 _test_summary

@@ -10,26 +10,31 @@ local function show_cursor_float()
   vim.diagnostic.open_float(nil, { focus = false, scope = "cursor" })
 end
 
+-- A quieter editor than LazyVim's: only errors are written behind their line. Warnings are
+-- a mark in the sign column, and show when the cursor is on them. The icons of the marks
+-- are LazyVim's, so nothing about signs is set here.
+M.options = {
+  severity_sort = true,
+  float = {
+    border = "rounded",
+    source = true,
+    header = "",
+    prefix = "",
+  },
+  virtual_text = {
+    prefix = "●",
+    spacing = 2,
+    source = "if_many",
+    severity = { min = vim.diagnostic.severity.ERROR },
+  },
+  underline = true,
+  update_in_insert = false,
+}
+
 function M.setup()
-  -- Overrides LazyVim defaults for a quieter editor: virtual text only for
-  -- errors, rounded float borders, and source labels.
-  vim.diagnostic.config({
-    severity_sort = true,
-    float = {
-      border = "rounded",
-      source = true,
-      header = "",
-      prefix = "",
-    },
-    virtual_text = {
-      prefix = "●",
-      spacing = 2,
-      severity = { min = vim.diagnostic.severity.ERROR },
-    },
-    signs = true,
-    underline = true,
-    update_in_insert = false,
-  })
+  -- plugins/editor.lua gives LazyVim the same options: it applies its own when the first
+  -- file is opened, which can be before or after this.
+  vim.diagnostic.config(M.options)
 
   local group = vim.api.nvim_create_augroup(group_name, { clear = true })
   -- Show diagnostic float on cursor hold so the common case does not need `gl`.
