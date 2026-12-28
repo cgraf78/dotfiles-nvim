@@ -1061,7 +1061,7 @@ ends ab_cd_ef|gZh_ij|kl ab_cd_ef|gh_Zij|kl aZb_cd_ef|gh_ij|kl ab_cd_ef|gh_ij|klZ
  ab_cd_ef|gPZij|kl
 borders Zb_cd_ef|gh_ij|kl Zb_cd_ef|gh_ij|kl Zb_cd_ef|gh_ij|kl ab_cd_ef|gh_ij|Zl\
  aZ_cd_ef|gh_ij|kl ab_cd_ef|gh_ij|kZ
-lines gh_ij|aZ_cd_ef|kl aZ_cd_ef|ab_cd_ef|gh_ij|kl ${tab}Zb_cd_ef|gh_ij|kl aZ_cd_ef|gh_ij|kl\
+lines gh_ij|aZ_cd_ef|kl aZ_cd_ef|ab_cd_ef|gh_ij|kl ${tab}aZ_cd_ef|gh_ij|kl aZ_cd_ef|gh_ij|kl\
  Z ab_cd_ef|gh_ij|Zkl>\"ab cd ef\ngh ij\nkl\n\" ab_cd_ef|gh_Zj|kl s1
 undo ab_Zd_ef|gh_ij|kl>ab_cd_ef|gh_ij|kl ab|Zcd_ef|gh_ij|kl>ab_cd_ef|gh_ij|kl\
  ab_Zd_ef|gh_ij|kl>ab_cd_ef|gh_ij|kl
@@ -1162,6 +1162,44 @@ normal 2:3 2:5 1:3 3:5 2:1 2:6
 visual 2:3 2:5 1:4 3:4 2:1 2:6
 others Zabcdef|ghijkl|mnopqr abcdef|ghijkl|mnopqrZ 1:1 3:6 |äöZü|\
  |abcdefghijklmnoZpqrstuvwxyz| abcdef|ghijkl|mnopqr ghkl abZcdef|ghkl|mnopqr" "$(tail -6 <<<"$result")"
+
+# Tab moves the lines of a selection, and the same text stays selected: a letter replaces it.
+# After `v`, the columns stay, as `gv` has it.
+result=$(_nvim_vscode_keys '
+  vim.o.shiftwidth, vim.o.expandtab = 2, true
+  local after = {}
+  local function press(keys, lines)
+    vim.api.nvim_feedkeys(vim.keycode("<Esc><Esc>"), "xt", false)
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, lines or { "ab cd ef", "gh ij", "kl" })
+    vim.api.nvim_win_set_cursor(0, { 1, 3 })
+    vim.api.nvim_feedkeys(vim.keycode(keys), "xt", false)
+    after[#after + 1] = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "|"):gsub(" ", "_")
+  end
+  for _, first in ipairs({ "", "i" }) do
+    press(first .. "<S-Right><S-Right><Tab>Z")
+    press(first .. "<S-Right><S-Right><Tab><Tab><S-Tab>Z")
+    press(first .. "<S-Left><S-Left><Tab>Z")
+    press(first .. "<S-Down><Tab>Z")
+    press(first .. "<S-End><S-Tab>Z", { "  ab cd ef" })
+    press(first .. "<S-Right><S-Tab>Z")
+    press(first .. "<Home><S-Down><Tab><Tab>")
+    press(first .. "<S-Right><Tab><S-Right>Z")
+  end
+  press("vl<Tab>rZ")
+  -- Nothing happens where nothing can be changed, and the selection stays.
+  press("<Ignore>")
+  vim.bo.modifiable = false
+  vim.api.nvim_feedkeys(vim.keycode("<S-Right><Tab>"), "xt", false)
+  after[#after + 1] = vim.v.errmsg .. vim.fn.mode()
+  vim.bo.modifiable = true
+  print("\n" .. table.concat(after, " "))
+')
+_assert_eq "selection: the same text stays selected when Tab moves it" "\
+__ab_Z_ef|gh_ij|kl __ab_Z_ef|gh_ij|kl __aZcd_ef|gh_ij|kl __ab_Zij|kl aZ\
+ ab_Zd_ef|gh_ij|kl ____ab_cd_ef|gh_ij|kl __ab_Z_ef|gh_ij|kl\
+ __ab_Z_ef|gh_ij|kl __ab_Z_ef|gh_ij|kl __aZcd_ef|gh_ij|kl __ab_Zij|kl aZ\
+ ab_Zd_ef|gh_ij|kl ____ab_cd_ef|gh_ij|kl __ab_Z_ef|gh_ij|kl\
+ __aZ_cd_ef|gh_ij|kl ab_cd_ef|gh_ij|kl s" "$(tail -1 <<<"$result")"
 
 # The keys that work on the whole line or window, while typing. A letter typed last shows
 # the place, and that Insert mode goes on.

@@ -140,6 +140,38 @@ function M.bounds()
   return start, finish
 end
 
+--- Indent the lines of a selection, for Select mode, and keep the same text selected. `gv`
+--- alone selects the columns of before, and so other letters, which the next key would
+--- replace. An end at the line start stays there.
+---@param command ">"|"<"
+function M.shift(command)
+  if not vim.bo.modifiable then
+    return
+  end
+  local ends = {}
+  for index, mark in ipairs({ "v", "." }) do
+    local at = vim.fn.getpos(mark)
+    ends[index] = { line = at[2], col = at[3], length = #vim.fn.getline(at[2]) }
+  end
+  -- At once, not as keys: those could get into the text when Insert mode goes on.
+  vim.cmd("normal! \7" .. command .. "gv")
+  for _, at in ipairs(ends) do
+    vim.cmd("normal! o")
+    local col = at.col + #vim.fn.getline(at.line) - at.length
+    vim.fn.cursor(at.line, at.col == 1 and 1 or math.max(col, 1))
+  end
+  vim.cmd("normal! \7")
+end
+
+--- The mapping for it. As text, because the completion plugin, which has Tab as well, runs a
+--- function only after the keys that wait already.
+---@param command ">"|"<"
+function M.indent(command)
+  return ("<Cmd>lua require('config.keymaps.vscode.selection').shift('%s')<CR>"):format(
+    command == "<" and "<lt>" or command
+  )
+end
+
 -- End a selection at one of its sides, as moving without Shift does in VS Code. Left and
 -- Right only do that. Other keys go on from there, as they do without a selection.
 ---@param side "start"|"finish"
