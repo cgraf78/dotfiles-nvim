@@ -1148,7 +1148,8 @@ result=$(_nvim_vscode_keys '
   end
   group("delete")
   -- After a named register, the default one is that, as in Vim.
-  for _, key in ipairs({ "<Del>", "<BS>" }) do
+  for _, key in ipairs({ "<Del>", "<BS>", "<C-Del>" }) do
+    press("<S-Right>" .. key)
     press("Vj" .. key)
     press("<C-q>j" .. key)
     press("vl" .. key .. ".")
@@ -1166,8 +1167,9 @@ KEPT:xB_CD KEPT:dB_CD KEPT:yB_CD KEPT:cB_CD KEPT:sB_CD KEPT:B_CD KEPT:B_CD KEPT:
 others KEPT:xB_CD KEPT:x_CD KEPT:x KEPT: KEPT:x KEPT:yB_CD
 visual A:B_CD A:B_CD A:AB_CD A:zB_CD A:zB_CD KEPT:B_CD KEPT:B_CD KEPT:KEPTB_CD A:B_CD A:AB_CD
 lines AB CD:EF AB CD:AB_CD KEPT:EF
-delete KEPT: KEPT:B_CD KEPT:_CD KEPT:AB_CD KEPT:B_CD A:B_CD A\
- KEPT: KEPT:B_CD KEPT:_CD KEPT:AB_CD KEPT:B_CD A:B_CD A" "$(tail -5 <<<"$result")"
+delete KEPT:B_CD KEPT: KEPT:B_CD KEPT:_CD KEPT:AB_CD KEPT:B_CD A:B_CD A\
+ KEPT:B_CD KEPT: KEPT:B_CD KEPT:_CD KEPT:AB_CD KEPT:B_CD A:B_CD A\
+ KEPT:B_CD KEPT: KEPT:B_CD KEPT:_CD KEPT:AB_CD KEPT:B_CD A:B_CD A" "$(tail -5 <<<"$result")"
 
 # Moving without Shift ends the selection where VS Code does: Left and Right at its start and
 # end, Up and Down from there, the others from the cursor. A letter typed last shows the

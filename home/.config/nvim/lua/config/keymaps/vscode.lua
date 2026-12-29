@@ -296,7 +296,7 @@ map(
 map_selection_command("<C-c>", "ygv<Esc>", { desc = "Copy selection" })
 map_selection_command("<C-x>", "d", { desc = "Cut selection" })
 -- Deleting takes nothing to the clipboard, as in VS Code, also after `v` and `V`.
-for _, key in ipairs({ "<Del>", "<BS>" }) do
+for _, key in ipairs({ "<Del>", "<BS>", "<C-Del>" }) do
   map("x", key, selection.delete, { expr = true, desc = "Delete selection" })
   map("s", key, selection.command('"_d'), { desc = "Delete selection" })
 end
