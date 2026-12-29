@@ -41,6 +41,9 @@ Ctrl-F find, and F2/F12 LSP aliases:
   Ctrl-Shift-Home and Ctrl-Shift-End select to the start and end of the file.
 - With a selection made with Shift or the mouse, Left and Right go to its start and
   end, and Up and Down go on from there.
+- Without a selection, Ctrl-C copies the line, and Ctrl-X cuts it, also while typing. A
+  paste puts such a line above the line of the cursor. `g<C-x>` lowers a number. Ctrl-C
+  still ends a command line, a prompt, a count, and whatever is running.
 - Ctrl-V, `p`, `P`, and a paste of the terminal put text at the cursor, also in Normal
   mode, and the cursor is then behind it. Another paste goes there, and `.` repeats one
   there. Whole lines go above the line of the cursor, which stays at its text. After a

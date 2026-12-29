@@ -9,14 +9,14 @@
 -- extra is not enabled. A later spec that re-adds one of these keys would win
 -- again; nvim-test's plugin-load check reports that.
 return {
-  -- Ctrl-A selects all and Ctrl-X cuts a selection. Dial keeps normal-mode
-  -- Ctrl-X and its g-prefixed Ctrl-A/Ctrl-X increments.
+  -- Ctrl-A selects all, and Ctrl-X cuts a selection or the line. Dial keeps its g-prefixed
+  -- Ctrl-A and Ctrl-X, which raise and lower a number.
   {
     "monaqa/dial.nvim",
     optional = true,
     keys = {
       { "<C-a>", false, mode = { "n", "v" } },
-      { "<C-x>", false, mode = "v" },
+      { "<C-x>", false, mode = { "n", "v" } },
     },
   },
 

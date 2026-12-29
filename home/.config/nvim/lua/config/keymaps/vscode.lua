@@ -8,6 +8,7 @@ local find = require("config.keymaps.vscode.find")
 local replace = require("config.keymaps.vscode.replace")
 local functions = require("config.keymaps.vscode.functions")
 local lsp = require("config.keymaps.vscode.lsp")
+local lines = require("config.keymaps.vscode.lines")
 local moving = require("config.keymaps.vscode.moving")
 local paste = require("config.keymaps.vscode.paste")
 
@@ -301,7 +302,15 @@ map(
   { expr = true, desc = "Duplicate selection down" }
 )
 
--- Copy/cut/paste.
+-- Without a selection, Ctrl-C and Ctrl-X take the whole line, which paste then puts above the
+-- line of the cursor. After a count or the name of a register, Neovim itself takes Ctrl-C as
+-- the end of that, and while it is busy, as an interrupt.
+map("n", "<C-c>", lines.copy, { expr = true, desc = "Copy line" })
+map("n", "<C-x>", lines.cut, { expr = true, desc = "Cut line" })
+map("i", "<C-c>", lines.key_while_typing("<C-c>", "yank"), { expr = true, desc = "Copy line" })
+map("i", "<C-x>", lines.key_while_typing("<C-x>", "delete"), { expr = true, desc = "Cut line" })
+
+-- Copy/cut/paste of a selection.
 -- C-c uses `ygv<Esc>` instead of plain `y` to keep cursor position after copy.
 map_selection_command("<C-c>", "ygv<Esc>", { desc = "Copy selection" })
 map_selection_command("<C-x>", "d", { desc = "Cut selection" })
