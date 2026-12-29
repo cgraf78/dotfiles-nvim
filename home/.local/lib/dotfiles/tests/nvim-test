@@ -1690,8 +1690,11 @@ result=$(_nvim_lua '
   local mapping = vim.fn.maparg("<C-LeftMouse>", "n", false, true)
   print(mapping.desc or "")
   print(type(mapping.callback))
+  for _, mode in ipairs({ "i", "x", "s" }) do
+    print(vim.fn.maparg("<C-LeftMouse>", mode, false, true).desc or "")
+  end
 ')
-expected="$(printf 'Follow Item\nfunction')"
+expected="$(printf 'Follow Item\nfunction\nFollow Item\nFollow Item\nFollow Item')"
 _assert_eq "nvim-workspace: ctrl-click exposes follow-item navigation" "$expected" "$result"
 
 # ---------------------------------------------------------------------------

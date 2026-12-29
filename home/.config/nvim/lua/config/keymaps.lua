@@ -37,6 +37,11 @@ local function open_yank_history()
   end
 end
 map({ "n", "x", "i" }, "<C-S-v>", open_yank_history, { desc = "Open Yank History" })
+map("s", "<C-S-v>", function()
+  -- As from Visual mode, so that a choice replaces the selection.
+  vim.cmd("normal! \7")
+  open_yank_history()
+end, { desc = "Open Yank History" })
 
 -- Join lines without cursor jump. As keys, so that a `J` that fails says why and ends a macro, as Neovim's own does.
 map("n", "J", function()

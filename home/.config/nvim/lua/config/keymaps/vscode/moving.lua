@@ -40,10 +40,36 @@ end
 
 -- Delete to the end of the word, with the blanks before it. In front of the line break,
 -- delete that. `de` would take the next word along after a word of one letter.
-function M.delete_word_right()
-  local rest = vim.api.nvim_get_current_line():sub(vim.fn.col("."))
+local function word_right(rest)
   local word = vim.fn.matchstr(rest, [[^\s*\%(\k\+\|\%(\k\@!\S\)\+\)\|^\s\+]])
-  return "<C-g>u" .. ("<Del>"):rep(math.max(vim.fn.strcharlen(word), 1))
+  return math.max(vim.fn.strcharlen(word), 1)
+end
+
+function M.delete_word_right()
+  return "<C-g>u" .. ("<Del>"):rep(word_right(vim.api.nvim_get_current_line():sub(vim.fn.col("."))))
+end
+
+function M.delete_word_right_in_normal()
+  local rest = vim.api.nvim_get_current_line():sub(vim.fn.col("."))
+  local length = 0
+  for _ = 1, vim.v.count1 do
+    length = length + word_right(vim.fn.strcharpart(rest, length))
+  end
+  -- Escape drops the count, which would multiply this one.
+  return (vim.v.count > 0 and "<Esc>" or "") .. '"_' .. length .. "x"
+end
+
+-- Delete in Normal mode. After the name of a register, it fills that, and after a count, it takes
+-- back a digit, as in Vim. The clipboard, which is the default register, stays as it is also
+-- when it is named: the two look the same here.
+function M.delete()
+  if vim.v.count > 0 then
+    return "<Del>"
+  elseif vim.v.register:match('^["+*]$') then
+    return '"_x'
+  end
+  -- Neovim before 0.13 forgets the register for its own Delete.
+  return "x"
 end
 
 return M

@@ -26,6 +26,9 @@ dev-overlay policy.
 (`lua/config/keymaps/vscode/`): Shift-arrow selection, Ctrl-C/X/V clipboard,
 Ctrl-F find, and F2/F12 LSP aliases:
 
+- Alt with an arrow, Ctrl-/, Ctrl-Home, and Ctrl-Delete do the same from Normal mode as
+  while typing. Ctrl-Shift-E, Ctrl-Shift-M, Ctrl-Backtick, and Ctrl-click work from
+  every mode.
 - Ctrl-F finds the typed text as it is; `/` stays a pattern.
 - While typing, Up and Down go by screen row in wrapped lines, Home goes to the
   first text and then to the line start, and Ctrl-Backspace and Ctrl-Delete
@@ -33,6 +36,8 @@ Ctrl-F find, and F2/F12 LSP aliases:
 - The picker keys, F8, and Alt with an arrow also work while typing. One Esc
   closes a picker, and typing goes on where it was; `kj` goes to the Normal mode
   of its prompt.
+- Alt-J and Alt-K move the line or selection as Alt-Down and Alt-Up do, and take a count.
+- Shift with an arrow also selects a line break, and from the last line its rest.
 - With a selection made with Shift or the mouse, Left and Right go to its start and
   end, and Up and Down go on from there.
 - Ctrl-V, `p`, `P`, and a paste of the terminal put text at the cursor, also in Normal
@@ -41,7 +46,7 @@ Ctrl-F find, and F2/F12 LSP aliases:
   with Space, such as `<leader>sr` to replace it in the file, need `v`.
 - Deleting or typing over a selection made with Shift or the mouse leaves the
   clipboard alone; Ctrl-X and Ctrl-C fill it, as do `y`, `d`, and the like after
-  `v` and `V`.
+  `v` and `V`. Without a selection, Delete and Ctrl-Delete leave it alone, too.
 
 Higher overlays add their own mappings through the extension points above; the
 dev overlay's Lazygit mapping is one.
