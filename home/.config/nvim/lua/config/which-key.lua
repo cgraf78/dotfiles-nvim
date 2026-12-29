@@ -12,6 +12,10 @@ local function set_again(buf)
   local buffers = package.loaded["which-key.buf"]
   if buffers and vim.api.nvim_buf_is_valid(buf) then
     buffers.clear({ buf = buf })
+    if buf == vim.api.nvim_get_current_buf() then
+      -- Now, and not when which-key looks for missing mappings, up to 50 ms later.
+      buffers.get()
+    end
   end
 end
 

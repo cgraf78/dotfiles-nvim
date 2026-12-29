@@ -543,6 +543,7 @@ run([[
   vim.api.nvim_exec_autocmds("User", { pattern = "VeryLazy", modeline = false })
   vim.api.nvim_buf_set_lines(0, 0, -1, false, { "one", "two" })
   vim.bo.commentstring = "# %s"
+  vim.o.timeoutlen = 5000 -- a slow machine is not a pause of the person who types
   Snacks.keymap.set("n", "gd", "<Nop>", { lsp = { method = "textDocument/definition" } })
 ]])
 local is_which_key = [[
