@@ -14,7 +14,7 @@ end
 function M.extend(key)
   local line, col = vim.fn.line("."), vim.fn.col(".")
   if vim.v.count > 0 or not vim.fn.mode():match("^[vs]$") then
-    key = vim.v.count1 .. key
+    key = (vim.v.count > 0 and vim.v.count or "") .. key
   elseif key == "<Left>" and col == 1 and line > 1 then
     key = "<Up><End>"
   elseif key == "<Right>" and col == vim.fn.col("$") and line < vim.fn.line("$") then
@@ -33,6 +33,8 @@ function M.drop_empty()
   local anchor, cursor = vim.fn.getpos("v"), vim.fn.getpos(".")
   if vim.fn.mode():match("[vs]") and anchor[2] == cursor[2] and anchor[3] == cursor[3] then
     vim.cmd("normal! \27")
+    -- That goes one to the left, away from the end of the line where one types.
+    vim.api.nvim_win_set_cursor(0, { cursor[2], cursor[3] - 1 })
   end
 end
 

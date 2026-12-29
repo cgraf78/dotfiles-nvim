@@ -38,6 +38,7 @@ Ctrl-F find, and F2/F12 LSP aliases:
   of its prompt.
 - Alt-J and Alt-K move the line or selection as Alt-Down and Alt-Up do, and take a count.
 - Shift with an arrow also selects a line break, and from the last line its rest.
+  Ctrl-Shift-Home and Ctrl-Shift-End select to the start and end of the file.
 - With a selection made with Shift or the mouse, Left and Right go to its start and
   end, and Up and Down go on from there.
 - Ctrl-V, `p`, `P`, and a paste of the terminal put text at the cursor, also in Normal

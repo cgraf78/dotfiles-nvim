@@ -1019,6 +1019,10 @@ result=$(_nvim_lua '
   end
   press(2, 2, "<S-Up>")
   press(2, 2, "<C-a>")
+  press(2, 2, "<C-S-Home>")
+  press(2, 2, "<C-S-End>")
+  press(2, 2, "<S-Right>", "<C-S-Home>")
+  press(2, 2, "<S-Right>", "<C-S-End>")
   group("ends")
   for _, key in ipairs({ "Left", "Right", "Up", "Down", "Home", "End", "C-Left", "C-Right", "Esc", "C-c", "BS",
     "Del", "C-x", "C-v" }) do
@@ -1029,6 +1033,10 @@ result=$(_nvim_lua '
   press(1, 1, "<S-Left>", nil, "i")
   press(1, 1, "<C-S-Left>", nil, "i")
   press(1, 1, "<S-Up>", nil, "i")
+  press(1, 1, "<C-S-Home>", nil, "i")
+  for _, key in ipairs({ "<C-S-End>", "<S-End>", "<S-Right>", "<S-Down>", "<C-S-Right>" }) do
+    press(3, 2, "<End>" .. key, nil, "i")
+  end
   press(3, 1, "<S-Down>")
   press(1, 2, "<S-Right>", "<M-Up>")
   press(3, 2, "<S-Right>", "<M-Down>")
@@ -1098,12 +1106,13 @@ result=$(_nvim_lua '
 tab=$'\t'
 _assert_eq "typing: a Shift selection begins at the cursor, and every way out goes on typing" "\
 ab_Zd_ef|gh_ij|kl abZcd_ef|gh_ij|kl ab_Z_ef|gh_ij|kl Zcd_ef|gh_ij|kl ab_Z|gh_ij|kl\
- Zcd_ef|gh_ij|kl ab_Zij|kl aZh_ij|kl Z
+ Zcd_ef|gh_ij|kl ab_Zij|kl aZh_ij|kl Z Zh_ij|kl ab_cd_ef|gZ Zh_ij|kl ab_cd_ef|gZ
 ends ab_cd_ef|gZh_ij|kl ab_cd_ef|gh_Zij|kl aZb_cd_ef|gh_ij|kl ab_cd_ef|gh_ij|klZ\
  ab_cd_ef|Zgh_ij|kl ab_cd_ef|gh_ijZ|kl ab_cd_ef|Zgh_ij|kl ab_cd_ef|gh_ij|Zkl\
  ab_cd_ef|gh_Zij|kl ab_cd_ef|gh_Zij|kl ab_cd_ef|gZij|kl ab_cd_ef|gZij|kl ab_cd_ef|gZij|kl\
  ab_cd_ef|gPZij|kl
-borders Zab_cd_ef|gh_ij|kl Zab_cd_ef|gh_ij|kl Zab_cd_ef|gh_ij|kl ab_cd_ef|gh_ij|Z\
+borders Zab_cd_ef|gh_ij|kl Zab_cd_ef|gh_ij|kl Zab_cd_ef|gh_ij|kl Zab_cd_ef|gh_ij|kl ab_cd_ef|gh_ij|klZ\
+ ab_cd_ef|gh_ij|klZ ab_cd_ef|gh_ij|klZ ab_cd_ef|gh_ij|klZ ab_cd_ef|gh_ij|klZ ab_cd_ef|gh_ij|Z\
  aZ_cd_ef|gh_ij|kl ab_cd_ef|gh_ij|kZ
 lines gh_ij|aZ_cd_ef|kl aZ_cd_ef|ab_cd_ef|gh_ij|kl ${tab}aZ_cd_ef|gh_ij|kl aZ_cd_ef|gh_ij|kl\
  Z ab_cd_ef|gh_ij|Zkl>\"ab cd ef\ngh ij\nkl\n\" ab_cd_ef|gh_Zj|kl s1
@@ -1391,6 +1400,18 @@ result=$(_nvim_vscode_keys '
   press("ab|c^d|ef", "v<C-Home>x")
   press("ab|c^d|ef", "V<C-End>x")
   after[#after] = after[#after] .. "\n"
+  -- To the ends of the file, from Normal mode and on from a selection, also of whole lines.
+  for _, text in ipairs({ "ab|c^d|ef", "a^b||", "ab||e^f" }) do
+    for _, key in ipairs({ "<C-S-Home>", "<C-S-End>" }) do
+      press(text, key .. "x")
+      press(text, "v" .. key .. "x")
+    end
+  end
+  press("ab|c^d|ef", "V<C-S-Home>x")
+  press("ab|c^d|ef", "V<C-S-End>x")
+  press("ab|c^d|ef|gh", "v3<C-S-End>x")
+  press("^ab|cd", "<C-S-Home>x")
+  after[#after] = after[#after] .. "\n"
   -- A count, whole lines and blocks: the plain keys.
   press("^abcdef|x", "v3<S-Right>x")
   press("ab|c^d|ef", "V<S-Left>x")
@@ -1433,8 +1454,10 @@ bZc;|a_{|d bZc;|a_{|d bZc;|a_{|d bZc;|a_{|d
  aKEPTKEPTZb c|d|aZb|e a|dZe|b|c __#_bZc|d #_ab|#_#_c|#_d abZc abZc
  b||cd!copied xb||cd b||cd!copied x|cd abx|cd ab|xcd x|cd ab|xcd ab||xd ab||cx ab|xd ab||cx
  Zab|cd|ef Zab|cd|ef ab|cd|eZf ad|ef!copied ab!copied
+ xd|ef d|ef!copied ab|cx ab|c!copied xb|| b||!copied ax a!copied xf f!copied ab||ex ab||e!copied\
+ ef!copied ab!copied ab|c|gh!copied b|cd!copied
  def|x!copied ab|ef!copied ab|ef!copied a|c|e!copied aZ_ef_gh|i acdef|x!copied aZc|x!copiedb
- a0Z_ __Zb|c aKEPT|Zb!copied a|c|bZb missing:" "$(tail -13 <<<"$result")"
+ a0Z_ __Zb|c aKEPT|Zb!copied a|c|bZb missing:" "$(tail -14 <<<"$result")"
 
 # A picker, here a window of the same kind, that opens while typing. A cancel goes on where
 # one typed, and a choice does not. Keys that wait already go to the picker.
