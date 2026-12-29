@@ -520,6 +520,68 @@ EOF
       "false|aXYZb|true" "$result"
   fi
 
+  # In a file with a language server, `gcc` with pauses between the keys, as a person types.
+  # A second Neovim gets the keys as from a terminal; this one only sends them.
+  lsp_keys_probe=$(_tmpdir)
+  cat >"$lsp_keys_probe/probe.lua" <<'EOF'
+local init = vim.fs.joinpath(vim.fn.stdpath("config"), "init.lua")
+local setup = "lua vim.g.disable_session_restore = true; vim.g.mason_disabled = true;"
+  .. " vim.g.plugin_install_disabled = true; vim.g.lazyvim_json = vim.env.NVIM_TEST_LAZYVIM_JSON"
+local editor = vim.fn.jobstart(
+  { vim.v.progpath, "--embed", "--headless", "-i", "NONE", "--cmd", setup, "-u", init },
+  { rpc = true }
+)
+local function run(code)
+  return vim.rpcrequest(editor, "nvim_exec_lua", code, {})
+end
+local function wait_for(code)
+  return vim.wait(10000, function()
+    return run(code)
+  end, 20)
+end
+run([[
+  vim.api.nvim_exec_autocmds("User", { pattern = "VeryLazy", modeline = false })
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, { "one", "two" })
+  vim.bo.commentstring = "# %s"
+  Snacks.keymap.set("n", "gd", "<Nop>", { lsp = { method = "textDocument/definition" } })
+]])
+local is_which_key = [[
+  local map = vim.fn.maparg("g", "n", false, true)
+  return map.buffer == 1 and (map.desc or ""):find("which-key", 1, true) ~= nil
+]]
+local problems = {}
+if not wait_for(is_which_key) then
+  problems[#problems + 1] = "which-key does not map g"
+end
+run([[
+  local function request(method, _, reply)
+    reply(nil, method == "initialize" and { capabilities = { definitionProvider = true } } or nil)
+    return true, 1
+  end
+  local server = { request = request, notify = function() end, terminate = function() end }
+  server.is_closing = function() return false end
+  vim.lsp.start({ name = "fixture", cmd = function() return server end })
+]])
+if not wait_for([[return vim.fn.maparg("gd", "n", false, true).buffer == 1]]) then
+  problems[#problems + 1] = "the language server's gd is missing"
+end
+if not wait_for(is_which_key) then
+  problems[#problems + 1] = "which-key no longer maps g"
+end
+for _, key in ipairs({ "g", "c", "c" }) do
+  vim.rpcrequest(editor, "nvim_input", key)
+  vim.wait(60)
+end
+if not wait_for([[return vim.api.nvim_get_current_line() == "# one"]]) then
+  problems[#problems + 1] = "gcc gave " .. run([[return vim.api.nvim_get_current_line()]])
+end
+vim.fn.jobstop(editor)
+vim.fn.writefile({ table.concat(problems, "|") }, vim.env.NVIM_TEST_PROBE_FILE)
+EOF
+  _nvim_full_config_probe "$lsp_keys_probe/result" "$lsp_keys_probe/probe.lua"
+  _assert_file_content "gcc typed slowly comments a line in a file with a language server" \
+    "" "$lsp_keys_probe/result"
+
   # Opening the editor must leave the settings file alone: it is tracked, and a
   # changed checkout stops scheduled updates. LazyVim records there which of
   # its news it has shown, so give it a record that no release matches. It

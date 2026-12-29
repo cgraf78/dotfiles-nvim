@@ -29,6 +29,14 @@ return {
   },
 
   {
+    "folke/which-key.nvim",
+    -- LazyVim's options stay as they are; Snacks is loaded by now.
+    opts = function()
+      require("config.which-key").follow_lsp_keys()
+    end,
+  },
+
+  {
     "mbbill/undotree",
     keys = {
       { "<leader>u", "<cmd>UndotreeToggle<cr>", desc = "Toggle undo tree" },

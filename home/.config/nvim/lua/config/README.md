@@ -35,6 +35,11 @@ Neovim would ask what to do, also in the middle of typing, and the next letter
 would be the answer. A notice and the statusline name the file until it is loaded
 with `:e!` or saved, which asks first.
 
+`which-key.lua` keeps commands such as `gcc` working when they are typed with
+pauses in a file with a language server. which-key reads the keys after `g` only
+while its own mapping is newer than the other mappings of the file that start with
+`g`, so it sets it again after Snacks has added those for the language server.
+
 `rainbow-strategy.lua` keeps rainbow-delimiters from coloring a file twice when it
 is opened.
 
