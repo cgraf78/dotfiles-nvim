@@ -134,6 +134,12 @@ function M.map_command(lhs, rhs, opts)
   vim.keymap.set("s", lhs, M.command(rhs), opts)
 end
 
+--- Delete a selection of Visual mode. A register that is named gets the text, as in Vim, but
+--- not the clipboard: it is the default one, and looks the same here when it is named.
+function M.delete()
+  return vim.v.register:match('^["+*]$') and '"_d' or "d"
+end
+
 function M.text()
   local mode = vim.fn.mode()
   local start_pos = vim.fn.getpos("v")
