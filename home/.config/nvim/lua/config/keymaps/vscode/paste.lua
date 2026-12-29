@@ -386,17 +386,118 @@ function M.put_with_history()
   end
 end
 
+-- The whole lines that were copied or cut last. A paste of the terminal is only text: when it
+-- is theirs, it goes above the line of the cursor, as these lines do with `p`. VS Code tells
+-- it in the same way.
+local copied_lines
+
+local function watch_copying()
+  vim.api.nvim_create_autocmd("TextYankPost", {
+    group = vim.api.nvim_create_augroup("dot_vscode_copied_lines", { clear = true }),
+    callback = function()
+      local event = vim.v.event
+      if event.regname:match('^["+*]?$') then
+        copied_lines = event.regtype == "V" and event.regcontents or nil
+      end
+    end,
+  })
+end
+
+-- In Normal mode or while typing, and not in a terminal, which is not modifiable, nor in the
+-- input line of a prompt.
+local function can_put_above()
+  return vim.fn.mode():match("^[niR]") and vim.bo.modifiable and vim.bo.buftype ~= "prompt"
+end
+
+-- Put whole lines above the line of the cursor, which stays at its text.
+---@param lines string[]
+local function put_above(lines)
+  local is_typing = vim.fn.mode():match("^[iR]") ~= nil
+  local cursor = vim.api.nvim_win_get_cursor(0)
+  local row, col = cursor[1] - 1, cursor[2]
+  if not is_typing then
+    row, col = next_place()
+    -- Each paste is an undo step.
+    vim.bo.undolevels = vim.bo.undolevels
+  end
+  local fold = vim.fn.foldclosed(row + 1)
+  local above = fold > 0 and fold - 1 or row
+  local count = #lines
+  -- The event of copying has a line break for each NUL.
+  lines = vim.tbl_map(function(line)
+    return (line:gsub("\n", "\0"))
+  end, lines)
+  vim.api.nvim_buf_set_lines(0, above, above, false, lines)
+  vim.api.nvim_buf_set_mark(0, "[", above + 1, 0, {})
+  vim.api.nvim_buf_set_mark(0, "]", above + count, 0, {})
+  if is_typing then
+    vim.api.nvim_win_set_cursor(0, { row + count + 1, col })
+    -- What is typed now is an undo step of its own. A key for that would end the `.` of a
+    -- terminal's paste, which Neovim repeats with what was typed.
+    vim.bo.undolevels = vim.bo.undolevels
+  else
+    go_behind(row + count, col)
+  end
+end
+
 --- Paste the clipboard while typing, in the way of the terminal.
 function M.put_while_typing()
-  local register = vim.o.clipboard:find("unnamedplus", 1, true) and "+" or '"'
-  local lines = vim.fn.getreg(register, 1, true)
-  if vim.fn.getregtype(register) == "V" then
+  local register = vim.fn.getreginfo(vim.o.clipboard:find("unnamedplus", 1, true) and "+" or '"')
+  local lines = register.regcontents or {}
+  if register.regtype == "V" then
     lines[#lines + 1] = ""
   end
   vim.paste(lines, -1)
 end
 
+-- The pieces of a paste that are the beginning of the copied lines so far. Long text comes in
+-- pieces, and a slow connection can divide any.
+local waiting
+
+-- Take a piece while the paste can still be the copied lines, and put those when it is complete.
+---@param paste fun(lines: string[], phase: integer): boolean for a paste that is another text
+---@return boolean? result nil for a piece that is not taken
+local function take_copied(lines, phase, paste)
+  if phase < 2 then
+    waiting = nil
+    if copied_lines and can_put_above() then
+      local text = table.concat(copied_lines, "\n") .. "\n"
+      waiting = { lines = copied_lines, text = text, size = 0 }
+    end
+  end
+  local mine = waiting
+  if not mine then
+    return
+  end
+  local piece = table.concat(lines, "\n")
+  local is_last = phase == -1 or phase == 3
+  local size = mine.size + #piece
+  local is_mine = mine.text:sub(mine.size + 1, size) == piece
+  if is_last then
+    -- Another buffer can have come between two pieces.
+    is_mine = is_mine and size == #mine.text and can_put_above()
+  end
+  if is_mine then
+    mine.size = size
+    mine[#mine + 1] = lines
+    if is_last then
+      waiting = nil
+      put_above(mine.lines)
+    end
+    return true
+  end
+  -- Another text, or another place: give back what has waited, in its order.
+  waiting = nil
+  for index, taken in ipairs(mine) do
+    if not paste(taken, index == 1 and 1 or 2) then
+      return false
+    end
+  end
+  return paste(lines, phase)
+end
+
 function M.setup()
+  watch_copying()
   -- WezTerm intercepts Ctrl-V and sends bracketed paste, which nvim's default
   -- handler inserts AFTER the cursor. Override to insert BEFORE.
   local orig_paste = vim.paste
@@ -404,8 +505,7 @@ function M.setup()
   -- or -1 when there is only one. This is where the next piece goes, while one of Normal
   -- mode is under way.
   local next_piece
-  ---@diagnostic disable-next-line: duplicate-set-field
-  vim.paste = function(lines, phase)
+  local function paste(lines, phase)
     if phase < 2 then
       next_piece = nil
       if vim.api.nvim_get_mode().mode:match("^[nvVsS\22\19]$") then
@@ -488,6 +588,19 @@ function M.setup()
       go_behind(at.row, at.col)
     end
     return true
+  end
+
+  ---@diagnostic disable-next-line: duplicate-set-field
+  vim.paste = function(lines, phase)
+    if phase == -1 and #lines == 2 and lines[2] == "" and vim.bo.buftype == "prompt" then
+      -- Its line break would begin a second line in a picker or a prompt.
+      lines = { lines[1] }
+    end
+    local result = take_copied(lines, phase, paste)
+    if result == nil then
+      return paste(lines, phase)
+    end
+    return result
   end
 end
 

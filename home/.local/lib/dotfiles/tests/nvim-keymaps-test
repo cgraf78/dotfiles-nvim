@@ -1827,6 +1827,137 @@ repeat mnabcabcop|xy:1:9 mnabcabcabcop|xy:1:12 mnoabcabcabcp|xy:1:13 mnabcabcabc
  abcmnop|abcZxy:2:4 abcmnop|abcxy:2:4
 last abcabcmn|xy |xy one E21 stop n" "$(tail -9 <<<"$result")"
 
+# Without a selection, Ctrl-C and Ctrl-X take the whole line, and every way to paste puts it above
+# the line of the cursor. `^` is the cursor before, a letter typed last shows it after, and `T`
+# is a paste of the terminal with what was copied last.
+result=$(_nvim_vscode_keys '
+  local after = {}
+  local function press(text, ...)
+    vim.api.nvim_feedkeys(vim.keycode("<Esc><Esc>"), "xt", false)
+    local before = text:sub(1, text:find("^", 1, true) - 1)
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, vim.split((text:gsub("%^", "")), "|"))
+    local _, row = before:gsub("|", "")
+    vim.api.nvim_win_set_cursor(0, { row + 1, #before:match("[^|]*$") })
+    vim.fn.setreg("\"", "KEPT", "v")
+    for _, keys in ipairs({ ... }) do
+      if keys == "T" then
+        vim.paste(vim.split(vim.fn.getreg("\""), "\n"), -1)
+      elseif keys == "B" then
+        -- In pieces, which can begin and end anywhere.
+        local text = vim.fn.getreg("\"")
+        local pieces = { text:sub(1, 1), text:sub(2, #text - 1), text:sub(#text), "" }
+        for index, piece in ipairs(pieces) do
+          vim.paste(vim.split(piece, "\n"), index == 1 and 1 or index == #pieces and 3 or 2)
+        end
+      else
+        vim.api.nvim_feedkeys(vim.keycode(keys), "xt", false)
+      end
+      vim.api.nvim_exec_autocmds("CursorMoved", {})
+      vim.bo.undolevels = vim.bo.undolevels
+    end
+    after[#after + 1] = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "|"):gsub(" ", "_")
+      .. "=" .. vim.fn.getreg("\""):gsub("\n", "/"):gsub(" ", "_")
+  end
+  local function group(name)
+    after[#after] = (after[#after] or "") .. "\n" .. name
+  end
+  for _, key in ipairs({ "<C-c>", "<C-x>" }) do
+    if key == "<C-x>" then
+      group("cut")
+    end
+    for _, text in ipairs({ "a|^b c|d", "a|b^ c|d", "a|^|d", "ab|c^d", "^" }) do
+      press(text, key .. "iZ")
+      press(text, "i" .. key .. "Z")
+    end
+    press("ab|c^", "A" .. key .. "Z")
+    press("ab|c^d|e", key .. key .. "iZ")
+    press("ab|c^d|e", "i" .. key .. key .. "Z")
+  end
+  -- Typed after a count or a register, Ctrl-C ends that before it comes to a mapping.
+  press("ab|c^d|e|f", "2<C-x>iZ")
+  vim.fn.setreg("a", "none")
+  press("ab|c^d|e", "\"a<C-x>iZ")
+  after[#after] = after[#after] .. vim.fn.getreg("a"):gsub("\n", "/")
+  press("a^b|cd|ef|gh", "<C-x>..")
+  press("a^b|cd|ef|gh", "ix<Esc>j<C-x>u")
+  press("a^b|cd", "ix<C-x>y<Esc>u")
+  group("paste")
+  for _, way in ipairs({ "<C-v>", "p", "P", "T", "B" }) do
+    press("ab|c^d", "<C-c>", way, "iZ")
+    press("ab|c^d", "<C-c>", way, way, "iZ")
+    press("a^b|cd|", "<C-x>", "j", way, "iZ")
+    press("ab|c^d", "<C-c>", way, "u")
+  end
+  press("ab|c^d", "<C-c>i<C-v>Z")
+  press("ab|c^d", "<C-c>i<C-v><C-v>Z")
+  press("ab|c^d", "<C-c>ix<C-v>y<Esc>u")
+  press("a^b|cd", "Vj<C-c>", "T", "iZ")
+  press("a^b|cd", "Vj<C-c>", "B", "iZ")
+  -- Behind a paste at the end of the line, and with the lines of a closed fold.
+  press("a^b|cd", "V<C-c>:let @\" = \"X\"<CR>$<C-v>:let @\" = \"ab\\n\"<CR>", "T", "T", "iZ")
+  press("a^b|cd|ef", "jzfj<C-x>")
+  press("a^b|cd|ef", "<C-c>jzfjj", "T")
+  vim.cmd("normal! zE")
+  after[#after + 1] = vim.fn.line("\x27[") .. "," .. vim.fn.line("\x27]")
+  group("other")
+  -- Other text goes to the cursor, also with a line break at its end, and also from a register.
+  press("a^b", "yl\"ayy", "T", "iZ")
+  press("a^b|cd", "vj0<C-c>", "T", "iZ")
+  -- As whole lines, but from another program: its last line break is all that Neovim knows of.
+  press("a^b", "<C-c>:call setreg(\"\\\"\", \"q\\n\", \"V\")<CR>i<C-v>Z")
+  -- In pieces, and other text after a while.
+  press("a^b", "<C-c>")
+  vim.paste({ "a" }, 1)
+  vim.paste({ "x", "y" }, 2)
+  vim.paste({ "" }, 3)
+  after[#after + 1] = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "|")
+  -- A line with a NUL, which Neovim gives as a line break within a line.
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, { "a\0b" })
+  vim.api.nvim_feedkeys(vim.keycode("<Esc><C-c>i<C-v>"), "xt", false)
+  after[#after + 1] = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "|"):gsub("%z", "0")
+  -- A buffer that takes no text comes between two pieces.
+  press("a^b", "<C-c>")
+  vim.paste({ "a" }, 1)
+  vim.bo.modifiable = false
+  after[#after + 1] = select(2, pcall(vim.paste, { "b", "" }, 3)):match("modifiable") or "none"
+  vim.bo.modifiable = true
+  -- Over a selection, it replaces that.
+  press("a^b|cd", "<C-c>v", "T", "iZ")
+  -- The input line of a prompt has one line, and its keys stay what they are.
+  vim.cmd("new")
+  vim.bo.buftype = "prompt"
+  vim.fn.setreg("\"", "KEPT")
+  vim.paste({ "ab", "" }, -1)
+  after[#after + 1] = vim.api.nvim_buf_line_count(0)
+  for _, key in ipairs({ "<C-c>", "<C-x>" }) do
+    for _, mode in ipairs({ "i", "n" }) do
+      after[#after + 1] = vim.fn.keytrans(vim.fn.maparg(key, mode, false, true).callback())
+    end
+  end
+  vim.cmd("bwipeout!")
+  -- In the window of the command line, Ctrl-C goes back to that.
+  vim.fn.getcmdwintype = function()
+    return ":"
+  end
+  after[#after + 1] = vim.fn.keytrans(vim.fn.maparg("<C-c>", "n", false, true).callback())
+  after[#after + 1] = vim.fn.getreg("\"")
+  print("\n" .. table.concat(after, " "))
+')
+_assert_eq "lines: Ctrl-C and Ctrl-X take the whole line, and a paste puts it above" "\
+a|Zb_c|d=b_c/ a|Zb_c|d=b_c/ a|bZ_c|d=b_c/ a|bZ_c|d=b_c/ a|Z|d=/ a|Z|d=/ ab|cZd=cd/ ab|cZd=cd/ Z=/ Z=/\
+ ab|cZ=c/ ab|cZd|e=cd/ ab|cZd|e=cd/
+cut a|Zd=b_c/ a|Zd=b_c/ a|Zd=b_c/ a|Zd=b_c/ a|Zd=/ a|Zd=/ aZb=cd/ abZ=cd/ Z=/ Z=/ abZ=c/ aZb=e/ abZ=e/\
+ ab|Zf=cd/e/ ab|Ze=cd/cd/ gh=ef/ axb|cd|ef|gh=cd/ cd=axb/
+paste ab|cd|cZd=cd/ ab|cd|cd|cZd=cd/ cd|ab|Z=ab/ ab|cd=cd/\
+ ab|cd|cZd=cd/ ab|cd|cd|cZd=cd/ cd|ab|Z=ab/ ab|cd=cd/\
+ ab|cd|cZd=cd/ ab|cd|cd|cZd=cd/ cd|ab|Z=ab/ ab|cd=cd/\
+ ab|cd|cZd=cd/ ab|cd|cd|cZd=cd/ cd|ab|Z=ab/ ab|cd=cd/\
+ ab|cd|cZd=cd/ ab|cd|cd|cZd=cd/ cd|ab|Z=ab/ ab|cd=cd/\
+ ab|cd|cZd=cd/ ab|cd|cd|cZd=cd/ ab|cd|cxd=cd/ ab|ab|cd|cZd=ab/cd/ ab|ab|cd|cZd=ab/cd/\
+ ab|ab|aXZb|cd=ab/ ab=cd/ef/ ab|ab|cd|ef=ab/ 2,2
+other aab|Zb=ab/ ab|b|Zcd=b/ aq|Zb=q/ ab=ab/ aax|yb a0b|a0b ab=ab/ modifiable aab|Z|cd=ab/ 1\
+ <lt>C-c> <lt>C-c> <lt>C-x> <lt>C-x> <lt>C-c> KEPT" "$(tail -4 <<<"$result")"
+
 # Neovim calls the register `"` before its first command, also when the clipboard is meant.
 result=$(_nvim_vscode_keys '
   vim.g.clipboard = {
