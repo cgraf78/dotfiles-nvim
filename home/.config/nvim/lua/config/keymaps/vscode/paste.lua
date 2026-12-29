@@ -280,7 +280,8 @@ local function end_of_text(register)
   local first, last = vim.api.nvim_buf_get_mark(0, "["), vim.api.nvim_buf_get_mark(0, "]")
   local line = vim.api.nvim_buf_get_lines(0, last[1] - 1, last[1], false)[1] or ""
   if last[2] == 0 and last[1] > first[1] and line ~= "" then
-    local lines = vim.fn.getreg(register, 1, true)
+    -- The value of an expression, and not its text.
+    local lines = vim.fn.getreg(register, 0, true)
     if lines[#lines] == "" then
       return last[1] - 1, 0
     end
@@ -296,9 +297,6 @@ function M.end_over(register, regtype)
   vim.api.nvim_buf_del_extmark(0, namespace, over.mark)
   if not at[1] then
     return
-  end
-  if register == '"' and vim.o.clipboard:find("unnamedplus", 1, true) then
-    register = "+"
   end
   if over.is_block and kind_of_put(at) == "text" then
     -- Where the block has cut a tab or a wide character, there are blanks, and the mark is
@@ -331,9 +329,13 @@ end
 function M.put_over(keys)
   return function()
     start_over(vim.fn.mode(), selection.bounds())
+    local register = vim.v.register
+    if register == '"' and vim.o.clipboard:find("unnamedplus", 1, true) then
+      register = "+"
+    end
     return ("%s<Cmd>lua require('config.keymaps.vscode.paste').end_over('%s')<CR>"):format(
       keys,
-      vim.v.register
+      register
     )
   end
 end
@@ -343,7 +345,6 @@ end
 ---@param yanky table
 ---@param place? integer[] nil over a selection
 local function put_through(yanky, place)
-  local register = vim.v.register
   local finish
   yanky.put("P", not place, function(state, put)
     if place then
@@ -360,7 +361,8 @@ local function put_through(yanky, place)
       { line = to[2], col = to[3] }
     )
     put(state)
-    M.end_over(register, state.put_regtype)
+    -- Yanky can take another one than the command says, as for a clipboard that only copies.
+    M.end_over(state.register, state.put_regtype)
   end)
   return finish
 end
