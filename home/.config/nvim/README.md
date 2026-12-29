@@ -42,7 +42,10 @@ Ctrl-F find, and F2/F12 LSP aliases:
 - With a selection made with Shift or the mouse, Left and Right go to its start and
   end, and Up and Down go on from there.
 - Ctrl-V, `p`, `P`, and a paste of the terminal put text at the cursor, also in Normal
-  mode, and right after another paste behind that one.
+  mode, and the cursor is then behind it. Another paste goes there, and `.` repeats one
+  there. Whole lines go above the line of the cursor, which stays at its text. After a
+  block, the cursor is at its start, and after a paste over a selection, `.` replaces as
+  much text once more, as in Vim.
 - Every letter and Space replaces such a selection at once. Commands that begin
   with Space, such as `<leader>sr` to replace it in the file, need `v`.
 - Delete, Backspace, and Ctrl-Delete leave the clipboard alone, with and without a
