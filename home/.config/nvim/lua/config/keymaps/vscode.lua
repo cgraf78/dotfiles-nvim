@@ -179,6 +179,16 @@ map(selection_modes, "<S-End>", "<End>", { desc = "Extend to line end" })
 map("i", "<S-Home>", typing("<Home>"), { desc = "Select to line start" })
 map("i", "<S-End>", typing("<End>"), { desc = "Select to line end" })
 
+-- Ctrl-Shift-Home/End selection. No letters, as `gg`: they would replace a selection.
+for key, to in pairs({
+  ["<C-S-Home>"] = { "<C-Home><Home>", "start" },
+  ["<C-S-End>"] = { "<C-End>", "end" },
+}) do
+  map("n", key, from_normal(to[1]), { desc = "Select to file " .. to[2] })
+  map(selection_modes, key, selection.extend_keys(to[1]), { desc = "Extend to file " .. to[2] })
+  map("i", key, typing(to[1]), { desc = "Select to file " .. to[2] })
+end
+
 -- Shift-PageUp/Down selection
 map("n", "<S-PageUp>", from_normal("<PageUp>"), { desc = "Select page up" })
 map("n", "<S-PageDown>", from_normal("<PageDown>"), { desc = "Select page down" })
