@@ -136,9 +136,9 @@ end
 
 local operatorfunc = "v:lua.require'config.keymaps.vscode.paste'.operate"
 
--- The cursor when the operator begins. In a closed fold, the operator itself takes it to the
--- start of that.
-local cursor_before
+-- The cursor and its buffer when the operator begins. In a closed fold, the operator itself
+-- takes it to the start of that.
+local before
 local watches_operators = false
 
 local function watch_operators()
@@ -147,13 +147,31 @@ local function watch_operators()
   end
   watches_operators = true
   vim.api.nvim_create_autocmd("ModeChanged", {
-    pattern = "n:no",
+    pattern = "*:no*",
     callback = function()
       watches_operators = vim.go.operatorfunc == operatorfunc
-      cursor_before = watches_operators and vim.api.nvim_win_get_cursor(0) or nil
+      before = watches_operators
+          and { buf = vim.api.nvim_get_current_buf(), cursor = vim.api.nvim_win_get_cursor(0) }
+        or nil
       return not watches_operators
     end,
   })
+end
+
+-- The cursor before the operator has moved it within a closed fold, or the one of now.
+local function cursor_of_operator()
+  local last = before
+  before = nil
+  local fold = vim.fn.foldclosed(".")
+  if
+    fold > 0
+    and last
+    and last.buf == vim.api.nvim_get_current_buf()
+    and vim.fn.foldclosed(last.cursor[1]) == fold
+  then
+    return last.cursor
+  end
+  return vim.api.nvim_win_get_cursor(0)
 end
 
 -- Before Neovim 0.13, `.` repeats the last command within the operator, and not the operator.
@@ -182,10 +200,11 @@ function M.operate()
     return
   end
   local command = command_prefix() .. "g@l"
+  local cursor = cursor_of_operator()
   local place = operation.place
   operation.place = nil
   -- Without a place, this is `.`, and not the function below.
-  local ok, result = pcall(operation.put, unpack(place or { next_place(cursor_before) }))
+  local ok, result = pcall(operation.put, unpack(place or { next_place(cursor) }))
   make_repeatable(command)
   if place then
     operation.ok, operation.result = ok, result
@@ -225,7 +244,7 @@ function M.put()
 end
 
 -- The end of a selection, before text is put over it. The mark there is then the end of the
--- text, except for whole lines. Over a block, the text goes to its first corner.
+-- text, except for whole lines. Text over a block goes to its first corner.
 local over
 
 -- The first corner of a block, which can be to the left of both ends.
@@ -247,9 +266,26 @@ local function start_over(mode, start, finish)
   local at = mode:match("[\22\19]") and corner(start, finish) or finish
   local col = math.min(at.col - 1, #vim.fn.getline(at.line))
   over = {
+    is_block = mode:match("[\22\19]") ~= nil,
     is_line_mode = mode:match("[VS]") ~= nil,
     mark = vim.api.nvim_buf_set_extmark(0, namespace, at.line - 1, col, {}),
   }
+end
+
+-- The end of text that was put, by its marks. They are the same after a line break at its end
+-- as after one character behind that: only the register tells it.
+---@param register string
+---@return integer row, integer col
+local function end_of_text(register)
+  local first, last = vim.api.nvim_buf_get_mark(0, "["), vim.api.nvim_buf_get_mark(0, "]")
+  local line = vim.api.nvim_buf_get_lines(0, last[1] - 1, last[1], false)[1] or ""
+  if last[2] == 0 and last[1] > first[1] and line ~= "" then
+    local lines = vim.fn.getreg(register, 1, true)
+    if lines[#lines] == "" then
+      return last[1] - 1, 0
+    end
+  end
+  return last[1] - 1, math.min(last[2] + #vim.fn.matchstr(line:sub(last[2] + 1), "^."), #line)
 end
 
 --- After a put over a selection.
@@ -260,6 +296,14 @@ function M.end_over(register, regtype)
   vim.api.nvim_buf_del_extmark(0, namespace, over.mark)
   if not at[1] then
     return
+  end
+  if register == '"' and vim.o.clipboard:find("unnamedplus", 1, true) then
+    register = "+"
+  end
+  if over.is_block and kind_of_put(at) == "text" then
+    -- Where the block has cut a tab or a wide character, there are blanks, and the mark is
+    -- behind those.
+    at = { end_of_text(register) }
   end
   if vim.api.nvim_get_mode().mode ~= "n" then
     -- While typing, which goes on behind the text.
@@ -273,14 +317,10 @@ function M.end_over(register, regtype)
     return
   end
   -- In the place of whole lines, text and lines leave the same marks: the register tells it.
-  if not regtype and register == '"' and vim.o.clipboard:find("unnamedplus", 1, true) then
-    register = "+"
-  end
   local kind = (regtype or vim.fn.getregtype(register)):sub(1, 1)
   local last = vim.api.nvim_buf_get_mark(0, "]")
   if kind == "v" then
-    local line = vim.api.nvim_buf_get_lines(0, last[1] - 1, last[1], false)[1] or ""
-    go_behind(last[1] - 1, math.min(last[2] + #vim.fn.matchstr(line:sub(last[2] + 1), "^."), #line))
+    go_behind(end_of_text(register))
   elseif kind == "V" and last[1] < vim.api.nvim_buf_line_count(0) then
     -- At the end of the file, there is no line below, and the cursor stays above.
     go_behind(last[1], 0)
