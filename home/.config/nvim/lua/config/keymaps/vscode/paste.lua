@@ -4,14 +4,14 @@ local M = {}
 
 local namespace = vim.api.nvim_create_namespace("dot_vscode_paste")
 
--- Where the last paste from Normal mode has ended. Its cursor cannot be behind the last
--- character of a line, nor behind the text that `P` has put, so the next paste would go into
--- the text of this one. It goes to this place instead, unless anything has happened since.
+-- Where the last paste from Normal mode has ended. The cursor goes there, but cannot be behind
+-- the last character of a line, so the next paste would go into the text of this one. It goes
+-- to this place instead, unless anything has happened since.
 local ended
 local watch
 
-local function is_unmoved()
-  local cursor = vim.api.nvim_win_get_cursor(0)
+local function is_unmoved(cursor)
+  cursor = cursor or vim.api.nvim_win_get_cursor(0)
   return vim.api.nvim_get_current_buf() == ended.buf
     and vim.api.nvim_get_current_win() == ended.win
     and vim.api.nvim_buf_get_changedtick(ended.buf) == ended.tick
@@ -41,14 +41,21 @@ local function remember(row, col)
     })
 end
 
+-- To the end of what was pasted, as in VS Code. Counted from 0.
+local function go_behind(row, col)
+  vim.api.nvim_win_set_cursor(0, { row + 1, col })
+  remember(row, col)
+end
+
 -- Where a paste from Normal mode goes, counted from 0.
-local function next_place()
-  local last = ended and is_unmoved() and ended or nil
+---@param cursor? integer[] when it is another one than now
+local function next_place(cursor)
+  cursor = cursor or vim.api.nvim_win_get_cursor(0)
+  local last = ended and is_unmoved(cursor) and ended or nil
   ended = nil
   if last then
     return last.row, last.col
   end
-  local cursor = vim.api.nvim_win_get_cursor(0)
   return cursor[1] - 1, cursor[2]
 end
 
@@ -69,16 +76,14 @@ local function kind_of_put(finish)
   return last[1] > finish[1] + 1 and last[1] > first[1] and "block" or "text"
 end
 
--- The end of what was put, for the next paste. Below whole lines, that is a line start.
-local function remember_put(finish)
-  local kind = kind_of_put(finish)
-  if kind == "lines" then
-    -- By the mark: a closed fold gets them above its first line, not at the cursor's.
-    remember(vim.api.nvim_buf_get_mark(0, "]")[1], 0)
-  elseif kind == "text" then
-    remember(finish[1], finish[2])
+-- After a put at a place, which is now here. Whole lines are above it, and the cursor stays at
+-- its text. A block has no one end: its cursor stays at its start, and the next goes before it.
+local function finish_put(finish)
+  if kind_of_put(finish) == "block" then
+    return
   end
-  return kind
+  go_behind(finish[1], finish[2])
+  return finish
 end
 
 -- Put text at a place of Normal mode, which can be behind the last character for this moment.
@@ -102,7 +107,8 @@ local function put_at(row, col, put)
   return finish
 end
 
--- Put a register at a place of Normal mode, and remember where its text ends.
+-- Put a register at a place of Normal mode, and go to where its text ends.
+---@return integer[]? finish
 local function put_register(row, col, put)
   local tick = vim.api.nvim_buf_get_changedtick(0)
   local finish = put_at(row, col, put)
@@ -110,59 +116,160 @@ local function put_register(row, col, put)
     -- An empty register, for example.
     return
   end
-  if remember_put(finish) == "text" and vim.api.nvim_get_mode().mode:match("^ni") then
+  return finish_put(finish)
+end
+
+-- For the expression register, a command alone would ask for the expression again.
+local function command_prefix()
+  local count = vim.v.count > 0 and vim.v.count or ""
+  return register_prefix() .. (vim.v.register == "=" and "\r" or "") .. count
+end
+
+-- The paste that is under way, or that `.` repeats. `put` takes the place and returns the end.
+local operation
+
+-- As an error of Neovim itself, in one line. It ends a macro.
+local function report(err)
+  local text = tostring(err)
+  vim.api.nvim_echo({ { text:match("E%d+:.*") or text } }, true, { err = true })
+end
+
+local operatorfunc = "v:lua.require'config.keymaps.vscode.paste'.operate"
+
+-- The cursor when the operator begins. In a closed fold, the operator itself takes it to the
+-- start of that.
+local cursor_before
+local watches_operators = false
+
+local function watch_operators()
+  if watches_operators then
+    return
+  end
+  watches_operators = true
+  vim.api.nvim_create_autocmd("ModeChanged", {
+    pattern = "n:no",
+    callback = function()
+      watches_operators = vim.go.operatorfunc == operatorfunc
+      cursor_before = watches_operators and vim.api.nvim_win_get_cursor(0) or nil
+      return not watches_operators
+    end,
+  })
+end
+
+-- Before Neovim 0.13, `.` repeats the last command within the operator, and not the operator.
+-- So run that once more, doing nothing.
+local repeats_operator = vim.fn.has("nvim-0.13") == 1
+local is_empty_run = false
+
+---@param command string
+local function make_repeatable(command)
+  if repeats_operator then
+    return
+  end
+  local cursor = vim.api.nvim_win_get_cursor(0)
+  local first, last = vim.api.nvim_buf_get_mark(0, "["), vim.api.nvim_buf_get_mark(0, "]")
+  is_empty_run = true
+  pcall(vim.cmd, "normal! " .. command)
+  is_empty_run = false
+  vim.api.nvim_win_set_cursor(0, cursor)
+  pcall(vim.api.nvim_buf_set_mark, 0, "[", first[1], first[2], {})
+  pcall(vim.api.nvim_buf_set_mark, 0, "]", last[1], last[2], {})
+end
+
+--- For 'operatorfunc'.
+function M.operate()
+  if is_empty_run then
+    return
+  end
+  local command = command_prefix() .. "g@l"
+  local place = operation.place
+  operation.place = nil
+  -- Without a place, this is `.`, and not the function below.
+  local ok, result = pcall(operation.put, unpack(place or { next_place(cursor_before) }))
+  make_repeatable(command)
+  if place then
+    operation.ok, operation.result = ok, result
+  elseif not ok then
+    report(result)
+  end
+end
+
+-- Run a paste as an operator. Then `.` runs all of it once more, with its register and count,
+-- and so behind the text of the first. A plain `P` would go into that.
+---@param put fun(row: integer, col: integer): integer[]?
+local function run_repeatable(put)
+  local is_typing = vim.api.nvim_get_mode().mode:match("^ni") ~= nil
+  -- The place of now: the operator begins at one that Normal mode allows.
+  operation = { put = put, place = { next_place() } }
+  vim.go.operatorfunc = operatorfunc
+  watch_operators()
+  vim.cmd("normal! " .. command_prefix() .. "g@l")
+  local finish = operation.result
+  if operation.ok == false then
+    -- Within `normal!`, it would become a trace.
+    report(finish)
+  elseif is_typing and finish then
     -- After Ctrl-O while typing, which goes on behind the text.
     vim.api.nvim_win_set_cursor(0, { finish[1] + 1, finish[2] })
   end
 end
 
---- Paste a register from Normal mode, as `P` does, with a count and for `.`.
+--- Paste a register from Normal mode, at the place where `P` does, with a count.
 function M.put()
-  local count = vim.v.count > 0 and vim.v.count or ""
-  -- For the expression register, `P` alone would ask for the expression again.
-  local keys = register_prefix() .. (vim.v.register == "=" and "\r" or "") .. count .. "P"
-  local row, col = next_place()
-  local ok, err = pcall(put_register, row, col, function()
-    vim.cmd("normal! " .. keys)
+  run_repeatable(function(row, col)
+    local keys = command_prefix() .. "P"
+    return put_register(row, col, function()
+      vim.cmd("normal! " .. keys)
+    end)
   end)
-  if not ok then
-    -- As an error of Neovim itself, in one line. It ends a macro.
-    local text = tostring(err)
-    vim.api.nvim_echo({ { text:match("E%d+:.*") or text } }, true, { err = true })
-  end
 end
 
 -- The end of a selection, before text is put over it. The mark there is then the end of the
--- text, except for whole lines.
+-- text, except for whole lines. Over a block, the text goes to its first corner.
 local over
 
+-- The first corner of a block, which can be to the left of both ends.
+local function corner(start, finish)
+  local left = math.min(
+    vim.fn.virtcol({ start.line, start.col }),
+    vim.fn.virtcol({
+      finish.line,
+      finish.col,
+    })
+  )
+  local is_short = left >= vim.fn.virtcol({ start.line, "$" })
+  local col = is_short and vim.fn.col({ start.line, "$" })
+    or vim.fn.virtcol2col(0, start.line, left)
+  return { line = start.line, col = math.max(col, 1) }
+end
+
 local function start_over(mode, start, finish)
-  local line = vim.fn.getline(finish.line)
+  local at = mode:match("[\22\19]") and corner(start, finish) or finish
+  local col = math.min(at.col - 1, #vim.fn.getline(at.line))
   over = {
     is_line_mode = mode:match("[VS]") ~= nil,
-    is_block = mode:match("[\22\19]") ~= nil,
-    start = start,
-    mark = vim.api.nvim_buf_set_extmark(
-      0,
-      namespace,
-      finish.line - 1,
-      math.min(finish.col - 1, #line),
-      {}
-    ),
+    mark = vim.api.nvim_buf_set_extmark(0, namespace, at.line - 1, col, {}),
   }
 end
 
---- After a put over a selection. While typing, the cursor itself is at the end.
+--- After a put over a selection.
 ---@param register string the one that was put
 ---@param regtype? string its type, where it is known
 function M.end_over(register, regtype)
   local at = vim.api.nvim_buf_get_extmark_by_id(0, namespace, over.mark, {})
   vim.api.nvim_buf_del_extmark(0, namespace, over.mark)
-  if vim.api.nvim_get_mode().mode ~= "n" or over.is_block or not at[1] then
+  if not at[1] then
+    return
+  end
+  if vim.api.nvim_get_mode().mode ~= "n" then
+    -- While typing, which goes on behind the text.
+    if not over.is_line_mode and kind_of_put(at) ~= "block" then
+      vim.api.nvim_win_set_cursor(0, { at[1] + 1, at[2] })
+    end
     return
   end
   if not over.is_line_mode then
-    remember_put(at)
+    finish_put(at)
     return
   end
   -- In the place of whole lines, text and lines leave the same marks: the register tells it.
@@ -173,9 +280,10 @@ function M.end_over(register, regtype)
   local last = vim.api.nvim_buf_get_mark(0, "]")
   if kind == "v" then
     local line = vim.api.nvim_buf_get_lines(0, last[1] - 1, last[1], false)[1] or ""
-    remember(last[1] - 1, math.min(last[2] + #vim.fn.matchstr(line:sub(last[2] + 1), "^."), #line))
+    go_behind(last[1] - 1, math.min(last[2] + #vim.fn.matchstr(line:sub(last[2] + 1), "^."), #line))
   elseif kind == "V" and last[1] < vim.api.nvim_buf_line_count(0) then
-    remember(last[1], 0)
+    -- At the end of the file, there is no line below, and the cursor stays above.
+    go_behind(last[1], 0)
   end
 end
 
@@ -190,43 +298,50 @@ function M.put_over(keys)
   end
 end
 
---- The same for `p` and `P`, through Yanky, whose history and cycling stay in use. It calls
---- `put` once more for each step of a cycle, after it has undone the paste before.
+-- Through Yanky, whose history and cycling stay in use. It calls `put` once more for each step
+-- of a cycle, after it has undone the paste before.
+---@param yanky table
+---@param place? integer[] nil over a selection
+local function put_through(yanky, place)
+  local register = vim.v.register
+  local finish
+  yanky.put("P", not place, function(state, put)
+    if place then
+      finish = put_register(place[1], place[2], function()
+        put(state)
+      end)
+      return
+    end
+    vim.cmd("normal! \27")
+    local from, to = vim.fn.getpos("'<"), vim.fn.getpos("'>")
+    start_over(
+      vim.fn.visualmode(),
+      { line = from[2], col = from[3] },
+      { line = to[2], col = to[3] }
+    )
+    put(state)
+    M.end_over(register, state.put_regtype)
+  end)
+  return finish
+end
+
+--- The same for `p` and `P`.
 function M.put_with_history()
   -- Loads Yanky when no file has done that yet.
   local ok, yanky = pcall(require, "yanky")
   local is_over = vim.fn.mode():match("[vV\22]") ~= nil
-  if not ok then
-    if not is_over then
-      M.put()
-      return
-    end
+  if is_over and ok then
+    put_through(yanky)
+  elseif is_over then
     -- Without it, Vim's own.
     vim.cmd("normal! " .. register_prefix() .. vim.v.count1 .. "P")
-    return
+  elseif ok then
+    run_repeatable(function(row, col)
+      return put_through(yanky, { row, col })
+    end)
+  else
+    M.put()
   end
-  local register = vim.v.register
-  local row, col
-  if not is_over then
-    row, col = next_place()
-  end
-  yanky.put("P", is_over, function(state, put)
-    if is_over then
-      vim.cmd("normal! \27")
-      local start, finish = vim.fn.getpos("'<"), vim.fn.getpos("'>")
-      start_over(
-        vim.fn.visualmode(),
-        { line = start[2], col = start[3] },
-        { line = finish[2], col = finish[3] }
-      )
-      put(state)
-      M.end_over(register, state.put_regtype)
-    else
-      put_register(row, col, function()
-        put(state)
-      end)
-    end
-  end)
 end
 
 --- Paste the clipboard while typing, in the way of the terminal.
@@ -292,8 +407,7 @@ function M.setup()
       end
       next_piece = { buf = vim.api.nvim_get_current_buf(), row = start[1] - 1, col = start[2] }
       next_piece.start, next_piece.joined = start, true
-      next_piece.is_typing, next_piece.is_over = is_typing, not is_typing
-      next_piece.is_lines = is_lines_mode
+      next_piece.is_typing, next_piece.is_lines = is_typing, is_lines_mode
     end
     if not next_piece then
       return orig_paste(lines, phase)
@@ -325,18 +439,11 @@ function M.setup()
     elseif phase == -1 or phase == 3 then
       local lines_end = at.is_lines and at.col == 0 and at.row > at.start[1] - 1
       if lines_end and at.row + 1 < vim.api.nvim_buf_line_count(at.buf) then
-        -- The text has its own last line break, and the empty line is one too many. The next
-        -- paste goes below.
+        -- The text has its own last line break, and the empty line is one too many.
         pcall(vim.cmd.undojoin)
         vim.api.nvim_buf_set_lines(at.buf, at.row, at.row + 1, false, {})
-        local line = vim.api.nvim_buf_get_lines(at.buf, at.row - 1, at.row, false)[1]
-        vim.api.nvim_win_set_cursor(0, { at.row, #line })
-      elseif at.is_over and at.col > 0 then
-        -- On the last character.
-        local line = vim.api.nvim_get_current_line()
-        vim.api.nvim_win_set_cursor(0, { at.row + 1, at.col - 1 + vim.str_utf_start(line, at.col) })
       end
-      remember(at.row, at.col)
+      go_behind(at.row, at.col)
     end
     return true
   end

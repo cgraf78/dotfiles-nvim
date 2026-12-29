@@ -1737,6 +1737,44 @@ result=$(_nvim_vscode_keys '
     press("", 0, way .. " " .. way .. " u u")
   end
   press("", 0, "P P j0 .")
+  -- Where the cursor is, and the dot once and again, with its count and register.
+  local function at(...)
+    press(...)
+    after[#after] = after[#after] .. ":" .. vim.fn.line(".") .. ":" .. vim.fn.col(".")
+  end
+  group("behind")
+  for _, way in ipairs({ "P", "T" }) do
+    at("mnop", 2, way)
+    at("mnop", 3, way)
+    at("mnop", 2, way, "a\nk")
+    at("mnop", 2, "vl " .. way)
+    at("mnop", 2, "V " .. way)
+    at("mnop", 2, "<C-q>l " .. way .. " " .. way)
+    at("mnop", 2, "V " .. way, "a\n", "V")
+  end
+  at("mnop", 2, "P", "a\nk\n", "V")
+  at("mnop", 2, "P", "a\nk", "\22" .. "1")
+  at("mnop", 2, "vl P", "a\n", "V")
+  -- A block, whose first corner is not one of its ends, and text with a line break at its end.
+  at("mnop", 1, "<C-q>jl P P", "a\n")
+  at("mn\tp", 2, "<C-q>jh P P", "a\n")
+  at("mnop", 1, "<C-q>jl P", "a\n", "V")
+  at("mnop", 1, "i<S-Right><C-v>Z", "a\nk")
+  at("mnop", 1, "i<S-Right><C-v>Z", "a\n", "V")
+  group("repeat")
+  at("mnop", 2, "P .")
+  at("mnop", 2, "P . .")
+  at("mnop", 3, "P . .")
+  at("mnop", 2, "2P .")
+  at("mnop", 2, "P . .", "a\nk\n", "V")
+  at("mnop", 2, "P . u")
+  at("mnop", 2, "P h .")
+  vim.fn.setreg("a", "Q")
+  at("mnop", 2, "\"aP .")
+  at("mnop", 2, "\"=1+1<CR>P .")
+  at("mnop", 1, "gg Vjzf j0ll P .")
+  vim.cmd("normal! zE")
+  group("last")
   press("mn", 0, "P <Esc> P")
   press("", 0, "")
   vim.paste({ "one" }, -1)
@@ -1756,11 +1794,18 @@ _assert_eq "paste: several in a row go one behind the other" "\
 abcabc|xy abcabcmn|xy mabcabcn|xy abcabc|xy abcabcmn|xy mabcabcn|xy abcabc|xy abcabcmn|xy mabcabcn|xy\
  abcabc|xy abcabcmn|xy mabcabcn|xy 12|312|3|xy 12|312|3mn|xy m12|312|3n|xy
 texts ma|ka|kn|xy ma|ka|kn|xy a|a|mn|xy maan|xkky äöäö|xy äöäö|xy abababab|xy
-over m_abcabc_n|xy m_abcabc|xy m_abcabc_n|xy abcabc|xy m_abcabc_n|xy m_abcabc|xy m_abcabc_n|xy abcabc|xy m_ab_n|xy a|xy a
-lines abc|xy a|k|xy a|a|xy mn|a|a| a|zmn|xy a|zxy |a|z|xy a|zmn|xy mzan|xky a|zmn|xy
+over m_abcabc_n|xy m_abcabc|xy m_abcabc_n|xy abcabc|xy m_abcabc_n|xy m_abcabc|xy m_abcabc_n|xy abcabc|xy m_abcn|xy a|xy a
+lines abc|xy a|k|xy a|a|xy mn|a|a| a|zmn|xy a|zxy |a|z|xy a|mzn|xy mzan|xky a|zmn|xy
 typing mabcZn|xy ma|kZn|xy m2abcn|xy
-between abcabc|xy ababcc|xy ababcz|xy abc|xabcy abc|xy |xy abcabc|xy ababcc|xy ababcz|xy abc|xabcy abc|xy |xy\
- abcabc|abcxy abcabcmn|xy |xy one E21 stop n" "$(tail -6 <<<"$result")"
+between abcabc|xy ababcc|xy ababcz|xy abc|xabcy abc|xy |xy abcabc|xy ababcc|xy ababcz|xy abc|xabcy abc|xy\
+ |xy abcabc|abcxy
+behind mnabcop|xy:1:6 mnoabcp|xy:1:7 mna|kop|xy:2:2 mnabcp|xy:1:6 abc|xy:1:3 mnabcabcp|xy:1:9 a|xy:2:1\
+ mnabcop|xy:1:6 mnoabcp|xy:1:7 mna|kop|xy:2:2 mnabcp|xy:1:6 abc|xy:1:3 mnabcabcp|xy:1:9 a|xy:2:1\
+ a|k|mnop|xy:3:3 mnaop|xyk:1:3 mn|a|p|xy:3:1 ma|a|op|x:3:1 ma|a|p|x:3:1 a|mop|x:2:2 ma|kZop|xy:2:2\
+ m|a|Zop|xy:3:1
+repeat mnabcabcop|xy:1:9 mnabcabcabcop|xy:1:12 mnoabcabcabcp|xy:1:13 mnabcabcabcabcop|xy:1:15\
+ a|k|a|k|a|k|mnop|xy:7:3 mnabcop|xy:1:6 mnababccop|xy:1:8 mnQQop|xy:1:5 mn22op|xy:1:5 mnabcabcop|xy:1:9
+last abcabcmn|xy |xy one E21 stop n" "$(tail -9 <<<"$result")"
 
 # Neovim calls the register `"` before its first command, also when the clipboard is meant.
 result=$(_nvim_vscode_keys '
