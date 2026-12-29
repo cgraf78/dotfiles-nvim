@@ -44,9 +44,9 @@ Ctrl-F find, and F2/F12 LSP aliases:
   mode, and right after another paste behind that one.
 - Every letter and Space replaces such a selection at once. Commands that begin
   with Space, such as `<leader>sr` to replace it in the file, need `v`.
-- Deleting or typing over a selection made with Shift or the mouse leaves the
-  clipboard alone; Ctrl-X and Ctrl-C fill it, as do `y`, `d`, and the like after
-  `v` and `V`. Without a selection, Delete and Ctrl-Delete leave it alone, too.
+- Delete, Backspace, and Ctrl-Delete leave the clipboard alone, with and without a
+  selection, as does typing over a selection made with Shift or the mouse. Ctrl-X and
+  Ctrl-C fill it, as do `y`, `d`, `x`, `c`, and the like after `v` and `V`.
 
 Higher overlays add their own mappings through the extension points above; the
 dev overlay's Lazygit mapping is one.

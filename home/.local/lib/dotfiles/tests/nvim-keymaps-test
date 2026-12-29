@@ -1146,14 +1146,30 @@ result=$(_nvim_vscode_keys '
   for _, key in ipairs({ "d", "y", "<Del>" }) do
     press("V" .. key)
   end
+  group("delete")
+  -- After a named register, the default one is that, as in Vim.
+  for _, key in ipairs({ "<Del>", "<BS>", "<C-Del>" }) do
+    press("<S-Right>" .. key)
+    press("Vj" .. key)
+    press("<C-q>j" .. key)
+    press("vl" .. key .. ".")
+    press("vl" .. key .. "u")
+    press("vl\"+" .. key)
+    vim.fn.setreg("a", "none")
+    press("vl\"a" .. key)
+    after[#after + 1] = vim.fn.getreg("a")
+  end
   print("\n" .. table.concat(after, " "))
 ')
-_assert_eq "clipboard: only copying and cutting change it after a Shift or mouse selection" "\
+_assert_eq "clipboard: only copying and cutting change it, and not deleting" "\
 KEPT:xB_CD KEPT:dB_CD KEPT:yB_CD KEPT:cB_CD KEPT:sB_CD KEPT:B_CD KEPT:B_CD KEPT:KEPTB_CD\
  A:B_CD A:AB_CD
 others KEPT:xB_CD KEPT:x_CD KEPT:x KEPT: KEPT:x KEPT:yB_CD
-visual A:B_CD A:B_CD A:AB_CD A:zB_CD A:zB_CD A:B_CD A:B_CD KEPT:KEPTB_CD A:B_CD A:AB_CD
-lines AB CD:EF AB CD:AB_CD AB CD:EF" "$(tail -4 <<<"$result")"
+visual A:B_CD A:B_CD A:AB_CD A:zB_CD A:zB_CD KEPT:B_CD KEPT:B_CD KEPT:KEPTB_CD A:B_CD A:AB_CD
+lines AB CD:EF AB CD:AB_CD KEPT:EF
+delete KEPT:B_CD KEPT: KEPT:B_CD KEPT:_CD KEPT:AB_CD KEPT:B_CD A:B_CD A\
+ KEPT:B_CD KEPT: KEPT:B_CD KEPT:_CD KEPT:AB_CD KEPT:B_CD A:B_CD A\
+ KEPT:B_CD KEPT: KEPT:B_CD KEPT:_CD KEPT:AB_CD KEPT:B_CD A:B_CD A" "$(tail -5 <<<"$result")"
 
 # Moving without Shift ends the selection where VS Code does: Left and Right at its start and
 # end, Up and Down from there, the others from the cursor. A letter typed last shows the
