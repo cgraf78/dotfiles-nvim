@@ -1806,9 +1806,34 @@ result=$(_nvim_lua '
   for _, mode in ipairs({ "i", "x", "s" }) do
     print(vim.fn.maparg("<C-LeftMouse>", mode, false, true).desc or "")
   end
+  -- One way to a definition, for all three keys. goto_mouse() of the plugin calls follow().
+  package.loaded["nvim_workspace.navigation"] = {
+    finds_in_file = true,
+    follow = function() print("follow") end,
+    goto_mouse = function() print("goto_mouse") end,
+  }
+  mapping.callback()
+  vim.fn.maparg("gd", "n", false, true).callback()
+  require("config.keymaps.vscode.lsp").go_to_definition()
+  print(vim.fn.maparg("<C-2-LeftMouse>", "n"), vim.fn.maparg("<C-3-LeftMouse>", "i"))
 ')
-expected="$(printf 'Follow Item\nfunction\nFollow Item\nFollow Item\nFollow Item')"
+expected="$(printf 'Follow Item\nfunction\nFollow Item\nFollow Item\nFollow Item\ngoto_mouse\nfollow\nfollow\n<Nop> <Nop>')"
 _assert_eq "nvim-workspace: ctrl-click exposes follow-item navigation" "$expected" "$result"
+
+result=$(_nvim_lua '
+  local opts = { servers = { ["*"] = { keys = { { "gd", vim.lsp.buf.definition }, { "gr", "x" } } } } }
+  for _, spec in ipairs(require("plugins.editor")) do
+    if spec[1] == "neovim/nvim-lspconfig" then
+      spec.opts(nil, opts)
+    end
+  end
+  local last
+  for _, key in ipairs(opts.servers["*"].keys) do
+    if key[1] == "gd" then last = key[2] end
+  end
+  print(#opts.servers["*"].keys, last)
+')
+_assert_eq "definition: no language server gets a gd of its own" "3 false" "$result"
 
 # ---------------------------------------------------------------------------
 # Tests: termnav nvim wrappers

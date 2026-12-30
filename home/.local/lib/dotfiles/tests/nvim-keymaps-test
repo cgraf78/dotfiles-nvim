@@ -2354,10 +2354,13 @@ result=$(_nvim_lua '
   package.loaded["inc_rename"] = {
     config = { cmd_name = "IncRename" },
   }
-  package.loaded["telescope.builtin"] = {
-    lsp_definitions = function(opts)
-      print("telescope_definition:" .. tostring(opts.reuse_win))
+  package.loaded["nvim_workspace.navigation"] = {
+    finds_in_file = true,
+    follow = function()
+      print("follow")
     end,
+  }
+  package.loaded["telescope.builtin"] = {
     lsp_references = function()
       print("telescope_references")
     end,
@@ -2395,7 +2398,7 @@ result=$(_nvim_lua '
     end
   end
 ')
-expected="$(printf 'feedkeys::IncRename renameTarget\nfeedkeys::IncRename renameTarget\nfeedkeys::IncRename renameTarget\nfeedkeys::IncRename renameTarget\ntelescope_definition:true\ntelescope_definition:true\ntelescope_definition:true\ntelescope_definition:true\ntelescope_references\ntelescope_references\ntelescope_references\ntelescope_references\ncode_action\ncode_action\ncode_action\ncode_action')"
+expected="$(printf 'feedkeys::IncRename renameTarget\nfeedkeys::IncRename renameTarget\nfeedkeys::IncRename renameTarget\nfeedkeys::IncRename renameTarget\nfollow\nfollow\nfollow\nfollow\ntelescope_references\ntelescope_references\ntelescope_references\ntelescope_references\ncode_action\ncode_action\ncode_action\ncode_action')"
 _assert_eq "lsp aliases: VSCode keys preserve configured picker and rename UX" "$expected" "$result"
 
 result=$(_nvim_lua '
@@ -2429,6 +2432,7 @@ result=$(_nvim_lua '
   vim.lsp.buf.references = function()
     print("references")
   end
+  vim.lsp.get_clients = function(filter) return filter and filter.method and { {} } or {} end
 
   require("config.keymaps.vscode")
   vim.fn.maparg("<F2>", "n", false, true).callback()
@@ -2437,6 +2441,99 @@ result=$(_nvim_lua '
 ')
 expected="$(printf 'rename\ndefinition\nreferences')"
 _assert_eq "lsp aliases: VSCode keys fall back to builtin lsp actions" "$expected" "$result"
+
+# $1: a line with | for the cursor. Prints where a key follows, and the mode then and later.
+# $2: the keys, as a terminal sends them to a Neovim of its own: keys that a script feeds
+# do not leave the mode that Ctrl-O begins.
+_follow_while_typing() {
+  FOLLOW_LINE=$1 FOLLOW_KEYS=${2:-i<F12>} _nvim_lua '
+    local before, after = vim.env.FOLLOW_LINE:match("^(.*)|(.*)$")
+    local editor = vim.fn.jobstart(
+      { vim.v.progpath, "--embed", "--headless", "-u", "NONE", "-i", "NONE", "-n" }, { rpc = true }
+    )
+    local function lua(code, ...) return vim.rpcrequest(editor, "nvim_exec_lua", code, { ... }) end
+    lua([[
+      local line, column = ...
+      table.insert(package.loaders, 2, function(module)
+        local file = vim.env.NVIM_TEST_LUA_DIR .. "/" .. module:gsub("%.", "/") .. ".lua"
+        return vim.fn.filereadable(file) == 1 and assert(loadfile(file)) or nil
+      end)
+      package.loaded["nvim_workspace.navigation"] = {
+        finds_in_file = true,
+        follow = function()
+          followed = vim.fn.mode(1) .. ":" .. vim.api.nvim_get_current_line():sub(vim.fn.col("."))
+        end,
+        goto_mouse = function(position)
+          followed = vim.fn.mode(1) .. ":" .. vim.api.nvim_get_current_line():sub(position.column)
+        end,
+      }
+      vim.api.nvim_buf_set_lines(0, 0, -1, false, { line })
+      vim.api.nvim_win_set_cursor(0, { 1, column })
+      require("config.keymaps.vscode")
+      require("config.keymaps.workspace").setup()
+    ]], before .. after, #before)
+    vim.rpcrequest(editor, "nvim_input", vim.env.FOLLOW_KEYS)
+    local followed
+    vim.wait(3000, function()
+      followed = lua("return followed")
+      return type(followed) == "string"
+    end, 10)
+    print(tostring(followed) .. " " .. vim.rpcrequest(editor, "nvim_get_mode").mode)
+    vim.fn.jobstop(editor)
+  '
+}
+_assert_eq "definition: F12 in Insert mode follows the word in front of which the cursor is" \
+  "n:word(); n" "$(_follow_while_typing 'x = |word();')"
+_assert_eq "definition: the word in which it is" "n:rd(); n" "$(_follow_while_typing 'x = wo|rd();')"
+_assert_eq "definition: the word behind which it is" "n:d(); n" "$(_follow_while_typing 'x = word|();')"
+_assert_eq "definition: the word at the end of the line" "n:d n" "$(_follow_while_typing 'x = wor|d' 'a<F12>')"
+_assert_eq "definition: gd after Ctrl-O follows the word, and Insert mode ends" \
+  "n:rd(); n" "$(_follow_while_typing 'x = wo|rd();' 'i<C-o>gd')"
+_assert_eq "definition: also in front of the word" "n:word(); n" "$(_follow_while_typing 'x = |word();' 'i<C-o>gd')"
+_assert_eq "definition: and at the end of the line" "n:d n" "$(_follow_while_typing 'x = wor|d' 'a<C-o>gd')"
+_assert_eq "definition: also from Replace mode" "n:rd(); n" "$(_follow_while_typing 'x = wo|rd();' 'R<C-o>gd')"
+for keys in '' i v R i'<C-o>' R'<C-o>'; do
+  _assert_eq "definition: Ctrl-click after '$keys' follows the word there, in Normal mode" "n:rd(); n" \
+    "$(_follow_while_typing '|x = word();' "$keys<C-LeftMouse><6,0>")"
+done
+_assert_eq "definition: gd in Normal mode" "n:rd(); n" "$(_follow_while_typing 'x = wo|rd();' 'gd')"
+
+# An older plugin, or none. $1: Lua before the key
+_follow_without() {
+  local lines
+  lines=$(_nvim_vscode_keys "
+    vim.lsp.buf.definition = function() print('definition') end
+    $1
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'word', '', 'other word' })
+    vim.wo.foldmethod = 'manual'
+    vim.cmd('1,2fold')
+    vim.api.nvim_win_set_cursor(0, { 3, 6 })
+    require('config.keymaps.workspace').setup()
+    vim.api.nvim_feedkeys('gd', 'xt', false)
+    print('line ' .. vim.fn.line('.') .. (vim.fn.foldclosed('.') == -1 and '' or ' folded'))
+  ")
+  printf '%s' "${lines//$'\n'/ }"
+}
+old="package.loaded['nvim_workspace.navigation'] = { follow = function() print('follow') end }"
+none="package.preload['nvim_workspace.navigation'] = function() error('missing') end"
+server="vim.lsp.get_clients = function(filter) return filter and filter.method and { {} } or {} end"
+_assert_eq "definition: an older plugin leaves files without a server to Neovim" "line 1" "$(_follow_without "$old")"
+_assert_eq "definition: and with a server, the picker does it as before" "lsp_definitions true line 3" "$(
+  _follow_without "$old $server package.loaded['telescope.builtin'] = {
+    lsp_definitions = function(options) print('lsp_definitions ' .. tostring(options.reuse_win)) end }"
+)"
+_assert_eq "definition: no plugin, no server" "line 1" "$(_follow_without "$none")"
+_assert_eq "definition: no plugin, but a server" "definition line 3" "$(_follow_without "$none $server")"
+
+result=$(_nvim_lua '
+  package.preload["telescope.pickers"] = function() error("missing") end
+  require("config.keymaps.vscode.lsp").pick_definition({
+    title = "LSP locations",
+    items = { { filename = "/tmp/a", lnum = 2 }, { filename = "/tmp/b", lnum = 3 } },
+  })
+  print(#vim.fn.getqflist(), vim.bo.buftype)
+')
+_assert_eq "definition: several ones are in the quickfix list without Telescope" "2 quickfix" "$result"
 
 result=$(_nvim_vscode_keys '
   local function case(lines, keys)

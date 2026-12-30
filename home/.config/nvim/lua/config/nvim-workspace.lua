@@ -357,6 +357,12 @@ function M.options()
       shell_filetypes = shell_filetypes,
       shell_module = "nvim_workspace.shell",
       prefer_shell_for_home_paths = true,
+      -- LazyVim lets rustaceanvim start the server for Rust.
+      server_programs = { rust = "rust-analyzer" },
+      reuse_win = true,
+      on_list = function(list)
+        require("config.keymaps.vscode.lsp").pick_definition(list)
+      end,
     },
   }
 end
