@@ -9,6 +9,11 @@ return {
       -- Each option as a whole: merged ones would bring back parts of LazyVim's.
       opts.diagnostics =
         vim.tbl_extend("force", opts.diagnostics or {}, require("config.diagnostics").options)
+      -- LazyVim maps `gd` in each file with a language server. Here it is the same
+      -- everywhere, see config/keymaps/workspace.lua.
+      opts.servers = opts.servers or {}
+      opts.servers["*"] = opts.servers["*"] or {}
+      opts.servers["*"].keys = vim.list_extend(opts.servers["*"].keys or {}, { { "gd", false } })
     end,
   },
   { "mason-org/mason.nvim", enabled = false },
