@@ -4,6 +4,7 @@
 -- regardless of what mode you happen to be in.
 
 local selection = require("config.keymaps.vscode.selection")
+local filename = require("config.keymaps.vscode.filename")
 local find = require("config.keymaps.vscode.find")
 local replace = require("config.keymaps.vscode.replace")
 local functions = require("config.keymaps.vscode.functions")
@@ -37,8 +38,8 @@ map({ "n", "i", "x", "s" }, "<C-y>", "<cmd>redo<cr>", { desc = "Redo" })
 -- Write the buffer. A mapping would show the reason of a failure only as the cut-off trace
 -- of a Lua error, so say it.
 local function write(path)
-  local ok, err =
-    pcall(vim.cmd, { cmd = "write", args = path and { path } or nil, mods = { silent = true } })
+  local args = path and { filename.escape(path) } or nil
+  local ok, err = pcall(vim.cmd, { cmd = "write", args = args, mods = { silent = true } })
   if not ok then
     err = tostring(err)
     vim.notify(err:match("E%d+:.*") or err, vim.log.levels.ERROR, { title = "Not saved" })
@@ -61,7 +62,7 @@ local function save_buffer()
   -- A mark, because formatting can move the text.
   local cursor = vim.api.nvim_win_get_cursor(win)
   local mark = vim.api.nvim_buf_set_extmark(buf, save_as, cursor[1] - 1, cursor[2], {})
-  vim.ui.input({ prompt = "Save as: ", completion = "file" }, function(path)
+  vim.ui.input({ prompt = "Save as: ", completion = filename.completion }, function(path)
     -- Input callbacks can run after a buffer switch, a split, or a close.
     -- Never write or resume Insert mode in whichever editor is active then.
     if not is_active_context(win, buf) then

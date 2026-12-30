@@ -17,6 +17,7 @@ or visual-mode edge cases.
 
 Keep modules focused by user workflow:
 
+- `filename.lua` owns what a typed file name means and how Tab completes it.
 - `find.lua` owns find prompt behavior.
 - `replace.lua` owns local and workspace replace commands.
 - `lsp.lua` owns VSCode-style LSP aliases.

@@ -61,6 +61,7 @@ open_link=$(printf '%s\n' "$prefix_keys" | grep 'bind-key -T prefix e ' || true)
 
 _assert_contains 'tmux editor runtime opens prompted links through the Nvim adapter' \
   'termnav nvim open link' "$open_link"
+_assert_contains 'tmux editor passes the typed text unchanged' '#{q:@nvim_open}' "$open_link"
 # Mouse mode and pane, tab, and link routing are base policy, so the fragment
 # may add exactly its one Neovim key and change nothing else: no option, no
 # environment variable, and no other binding. A redefinition here would
