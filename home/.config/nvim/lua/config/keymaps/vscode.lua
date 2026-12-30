@@ -37,6 +37,12 @@ map({ "n", "i", "x", "s" }, "<C-y>", "<cmd>redo<cr>", { desc = "Redo" })
 -- Write the buffer. A mapping would show the reason of a failure only as the cut-off trace
 -- of a Lua error, so say it.
 local function write(path)
+  -- A typed path can have `~`, a variable or the backslashes of the completion. This
+  -- character is only a part of a name.
+  path = path
+    and path:gsub("(\\*)`", function(slashes)
+      return slashes .. (#slashes % 2 == 0 and "\\`" or "`")
+    end)
   local ok, err =
     pcall(vim.cmd, { cmd = "write", args = path and { path } or nil, mods = { silent = true } })
   if not ok then
