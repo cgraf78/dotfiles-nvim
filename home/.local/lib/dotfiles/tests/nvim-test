@@ -1493,6 +1493,56 @@ EOF
 _assert_eq "nvim-workspace: dotfiles passes session, shell, and navigation policy" \
   "$expected" "$result"
 
+# Libraries come from the repositories, so that no list can miss a new folder.
+LIBRARIES_HOME=$(_tmpdir)
+LIBRARIES_BIN=$(_tmpdir)
+export LIBRARIES_HOME
+_libraries_repo() {
+  local git_dir="$1" work_tree="$2" file
+  shift 2
+  git init -q --bare "$git_dir" || return 1
+  git --git-dir="$git_dir" config core.bare false
+  for file; do
+    mkdir -p "$(dirname "$work_tree/$file")"
+    : >"$work_tree/$file"
+  done
+  git --git-dir="$git_dir" --work-tree="$work_tree" -C "$work_tree" add -f -- "$@"
+}
+_libraries_repo "$LIBRARIES_HOME/.dotfiles" "$LIBRARIES_HOME" \
+  .bashrc .local/lib/loader.sh .local/lib/tests/fake.sh .local/lib/notes.md .local/bin/tool
+mkdir -p "$LIBRARIES_HOME/.dotfiles-extra" "$LIBRARIES_HOME/.dotfiles-broken/home" "$LIBRARIES_HOME/.dotfiles-state"
+_libraries_repo "$LIBRARIES_HOME/.dotfiles-extra/.git" "$LIBRARIES_HOME/.dotfiles-extra" \
+  "home/.config/brand new/first.zsh" home/.config/shell/test/fake.sh tools/build.sh
+: >"$LIBRARIES_HOME/.local/lib/untracked.sh"
+_libraries() {
+  _nvim_lua '
+    vim.env.HOME = vim.env.LIBRARIES_HOME
+    local start = vim.uv.hrtime()
+    local libraries
+    require("config.nvim-workspace").options().shell.home_libraries(function(found)
+      libraries = found
+    end)
+    vim.wait(20000, function() return libraries ~= nil end, 5)
+    table.sort(libraries)
+    print(table.concat(libraries, "\n"))
+    print((vim.uv.hrtime() - start) / 1e9 < 8 and "in time" or "too late")
+  '
+}
+_assert_eq "shell search: every shell library in the repositories, and no test" \
+  $'.config/brand new/first.zsh\n.local/lib/loader.sh\nin time' "$(_libraries)"
+
+cat >"$LIBRARIES_BIN/git" <<'EOF'
+#!/bin/sh
+case "$*" in *.dotfiles-extra*) exec sleep 60 ;; esac
+PATH=${PATH#*:}
+exec git "$@"
+EOF
+chmod +x "$LIBRARIES_BIN/git"
+_assert_eq "shell search: a Git that hangs costs only its own libraries, and little time" \
+  $'.local/lib/loader.sh\nin time' "$(PATH="$LIBRARIES_BIN:$PATH" _libraries)"
+_assert_eq "shell search: without the repositories there are no libraries" \
+  $'\nin time' "$(LIBRARIES_HOME=$LIBRARIES_BIN _libraries)"
+
 WORKSPACE_ROOT_TMP=$(_tmpdir)
 export WORKSPACE_ROOT_TMP
 mkdir -p "$WORKSPACE_ROOT_TMP/project/src" "$WORKSPACE_ROOT_TMP/project/.git"
