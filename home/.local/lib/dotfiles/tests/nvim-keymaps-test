@@ -2060,15 +2060,18 @@ _assert_eq_realpath_lines "save: Ctrl-S prompts and saves an unnamed buffer" "$e
 
 # Tab completes folders and files, and the completed name can be saved as it is.
 NVIM_CTRL_S_COMPLETE_TMP=$(_tmpdir)
-mkdir "$NVIM_CTRL_S_COMPLETE_TMP/new folder" "$NVIM_CTRL_S_COMPLETE_TMP/tick\`s"
+mkdir "$NVIM_CTRL_S_COMPLETE_TMP/new folder" "$NVIM_CTRL_S_COMPLETE_TMP/tick\`s" \
+  "$NVIM_CTRL_S_COMPLETE_TMP/like\`touch RAN\`"
 : >"$NVIM_CTRL_S_COMPLETE_TMP/new,file"
 : >"$NVIM_CTRL_S_COMPLETE_TMP/tick\`s/inside"
 export NVIM_CTRL_S_COMPLETE_TMP
 result=$(_nvim_vscode_keys "
   local root = vim.env.NVIM_CTRL_S_COMPLETE_TMP .. '/'
+  vim.cmd.cd(root)
   local seen = {}
   vim.ui.input = function(opts, callback)
-    for _, typed in ipairs({ 'new', 'tick', 'tick\`', 'tick\`s/', 'none\`/', 'new{' }) do
+    local texts = { 'new', 'tick', 'tick\`', 'tick\`s/', 'none\`/', 'new{', 'like', 'like\`touch RAN\`/', '\`touch RAN\`' }
+    for _, typed in ipairs(texts) do
       local names = vim.fn.getcompletion(root .. typed, opts.completion)
       for i, name in ipairs(names) do
         names[i] = name:sub(#root + 1)
@@ -2079,10 +2082,11 @@ result=$(_nvim_vscode_keys "
   end
   vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes('<C-s>', true, false, true), 'xt', false)
   seen[#seen + 1] = tostring(vim.uv.fs_stat(root .. 'tick\`s/a file') ~= nil)
+  seen[#seen + 1] = vim.uv.fs_stat(root .. 'RAN') and 'a name was run' or 'none was run'
   print(table.concat(seen, '|'))
 ")
 _assert_eq "save: the prompt completes files and folders" \
-  "new=new folder/ new,file|tick=tick\`s/|tick\`=tick\`s/|tick\`s/=tick\`s/inside|none\`/=|new{=|true" "$result"
+  "new=new folder/ new,file|tick=tick\`s/|tick\`=tick\`s/|tick\`s/=tick\`s/inside|none\`/=|new{=|like=like\`touch RAN\`/|like\`touch RAN\`/=|\`touch RAN\`=|true|none was run" "$result"
 
 # A typed name is the name of the file. Only what `:write` needs is taken away.
 NVIM_CTRL_S_NAMES_TMP=$(_tmpdir)
@@ -2090,17 +2094,36 @@ export NVIM_CTRL_S_NAMES_TMP
 result=$(_nvim_vscode_keys "
   local root = vim.env.NVIM_CTRL_S_NAMES_TMP .. '/'
   vim.cmd.edit(root .. 'other.txt')
-  for _, name in ipairs({ '100% #1.txt', 'a#b', '%', '<cword>', 'a<b>.txt', 'two words', 'back\\\\ slash', 'a\\\\#c' }) do
+  vim.cmd.cd(root)
+  local names = {
+    '100% #1.txt', 'a#b', '%', '<cword>', 'a<b>.txt', 'two words', 'back\\\\ slash', 'a\\\\#c',
+    -- Names that a shell or Neovim could take for a command.
+    'a\`touch RAN\`b', '\`=writefile([],0)\`', 'a|call writefile([],0)',
+  }
+  for _, name in ipairs(names) do
     vim.ui.input = function(_, callback) callback(root .. name) end
     vim.api.nvim_set_current_buf(vim.api.nvim_create_buf(true, false))
     vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes('<C-s>', true, false, true), 'xt', false)
   end
-  local names = vim.fn.readdir(root)
+  names = vim.fn.readdir(root)
   table.sort(names)
-  print(table.concat(names, '|'))
+  print(table.concat(names, '\n'))
 ")
-_assert_eq "save: a name can have special characters" \
-  '%|100% #1.txt|<cword>|a#b|a#c|a<b>.txt|back slash|two words' "$result"
+_assert_eq "save: a name can have special characters" "$(
+  cat <<'NAMES'
+%
+100% #1.txt
+<cword>
+`=writefile([],0)`
+a#b
+a#c
+a<b>.txt
+a`touch RAN`b
+a|call writefile([],0)
+back slash
+two words
+NAMES
+)" "$result"
 
 # A relative Save As name resolves under HOME, so point HOME at a scratch
 # directory instead of writing into the live home or source worktree.

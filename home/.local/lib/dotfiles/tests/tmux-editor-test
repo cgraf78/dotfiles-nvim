@@ -62,6 +62,55 @@ open_link=$(printf '%s\n' "$prefix_keys" | grep 'bind-key -T prefix e ' || true)
 _assert_contains 'tmux editor runtime opens prompted links through the Nvim adapter' \
   'termnav nvim open link' "$open_link"
 _assert_contains 'tmux editor passes the typed text unchanged' '#{q:@nvim_open}' "$open_link"
+
+# Type into the prompt of a real client and read what Termnav gets. Another
+# private server is the terminal of that client.
+terminal_cmd() {
+  "${tmux_env[@]}" tmux -S "$socket_dir/terminal.sock" "$@"
+}
+mkdir -p "$tmux_home/.local/bin"
+cat >"$tmux_home/.local/bin/termnav" <<'SH'
+#!/bin/sh
+printf '%s\n' "$@" >"$HOME/typed.new"
+mv "$HOME/typed.new" "$HOME/typed"
+SH
+chmod +x "$tmux_home/.local/bin/termnav"
+wait_for() {
+  local attempt
+  for ((attempt = 0; attempt < 250; attempt++)); do
+    "$@" && return
+    sleep 0.02
+  done
+  return 1
+}
+terminal_shows() {
+  [[ $(terminal_cmd capture-pane -p) == *"$1"* ]]
+}
+# The restricted PATH of test/run has this tmux too.
+terminal_cmd -f /dev/null new-session -d -x 120 -y 30 -c "$tmux_home" \
+  "unset TMUX; exec tmux -S '$socket' attach-session"
+client_attached() {
+  [[ -n $(tmux_cmd list-clients) ]]
+}
+wait_for client_attached || nvim_test_fail 'tmux editor test attaches a client'
+# shellcheck disable=SC2016 # texts that nothing expands
+for typed in 'src/a b.lua:12' '$HOME/$(touch RAN) `touch RAN`' '#(touch RAN) #{pane_id} %1 %%' \
+  'x"; touch RAN; "' "x' ; run-shell 'touch RAN"; do
+  rm -f "$tmux_home/typed"
+  terminal_cmd send-keys C-b e
+  wait_for terminal_shows 'nvim-open:' || nvim_test_fail 'tmux editor prompt opens'
+  terminal_cmd send-keys -l -- "$typed"
+  terminal_cmd send-keys Enter
+  wait_for test -e "$tmux_home/typed"
+  _assert_eq "tmux editor passes on: $typed" \
+    "$(printf '%s\n' nvim open link "$typed")" "$(cat "$tmux_home/typed" 2>&1)"
+done
+_assert_eq 'tmux editor runs no typed text' '' "$(
+  find "$tmux_home" -name RAN
+  [[ ! -e RAN ]] || echo RAN
+)"
+terminal_cmd kill-server >/dev/null 2>&1 || true
+
 # Mouse mode and pane, tab, and link routing are base policy, so the fragment
 # may add exactly its one Neovim key and change nothing else: no option, no
 # environment variable, and no other binding. A redefinition here would
