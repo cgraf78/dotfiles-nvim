@@ -8,6 +8,11 @@ local dotfiles_tracked_cache = nil
 -- How long quitting may wait for Git. It usually answers within 50 ms.
 local exit_git_timeout_ms = 250
 
+-- How long the search for a shell function waits for Git to list libraries. It usually
+-- answers within 50 ms, and any key ends the wait.
+local library_git_timeout_ms = 2000
+local library_extensions = { sh = true, inc = true, bash = true, zsh = true, command = true }
+
 local home_files = {
   ".bashrc",
   ".bash_profile",
@@ -17,10 +22,10 @@ local home_files = {
   ".zshrc",
 }
 
--- HOME shell indexing must stay aligned with the VS Code HOME workspace
--- policy in ~/.vscode/settings.json. The shdeps bin glob indexes installed
--- targets instead of the ~/.local/bin symlink facade, while .local/bin stays a
--- direct-open path below.
+-- VS Code gets these patterns in ~/.vscode/settings.json, and nvim-dev-test in the
+-- dev overlay compares both. The shdeps bin glob indexes installed targets instead
+-- of the ~/.local/bin symlink facade, while .local/bin stays a direct-open path
+-- below.
 local home_globs = {
   ".local/share/cgraf78/*/bin/*",
 }
@@ -253,6 +258,66 @@ local function dotfiles_tracked_root(cwd)
   return tracked_root or nil
 end
 
+-- The files below `prefix` that Git lists: `done(files)`, without the prefix. One that
+-- fails or hangs has none.
+local function list_files(args, prefix, done)
+  local ok = pcall(
+    vim.system,
+    vim.list_extend({ "git" }, args),
+    { text = true, timeout = library_git_timeout_ms },
+    function(result)
+      local files = {}
+      for file in (result.code == 0 and result.stdout or ""):gmatch("[^%z]+") do
+        files[#files + 1] = file:sub(#prefix + 1)
+      end
+      done(files)
+    end
+  )
+  if not ok then
+    done({})
+  end
+end
+
+-- The shell files of the dotfiles that others can load, relative to HOME:
+-- `done(libraries)`.
+--
+-- The repositories themselves say which there are, so that a new folder needs no
+-- entry anywhere. Tests stay out: they define a `curl` and an `rm` of their own.
+local function dotfiles_libraries(done)
+  local root = home()
+  local listings = {
+    {
+      args = { "-C", root, "--git-dir", dotfiles_git_dir(), "--work-tree", root, "ls-files", "-z" },
+      prefix = "",
+    },
+  }
+  for _, overlay in ipairs(vim.fn.glob(root .. "/.dotfiles-*", false, true)) do
+    if vim.fn.isdirectory(overlay .. "/home") == 1 then
+      listings[#listings + 1] = {
+        args = { "-C", overlay, "ls-files", "-z", "--", "home" },
+        prefix = "home/",
+      }
+    end
+  end
+
+  local open, libraries = #listings, {}
+  for _, listing in ipairs(listings) do
+    list_files(listing.args, listing.prefix, function(files)
+      for _, file in ipairs(files) do
+        if library_extensions[file:match("%.(%a+)$")] and not ("/" .. file):find("/tests?/") then
+          libraries[#libraries + 1] = file
+        end
+      end
+      open = open - 1
+      if open == 0 then
+        vim.schedule(function()
+          done(libraries)
+        end)
+      end
+    end)
+  end
+end
+
 local function dotfiles_root(cwd)
   return dotfiles_tracked_root(cwd)
 end
@@ -280,6 +345,7 @@ function M.options()
       home_files = home_files,
       home_globs = home_globs,
       home_dirs = home_dirs,
+      home_libraries = dotfiles_libraries,
       overlay = {
         enabled = true,
         root_prefix = ".dotfiles-",
