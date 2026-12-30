@@ -2090,7 +2090,7 @@ export NVIM_CTRL_S_NAMES_TMP
 result=$(_nvim_vscode_keys "
   local root = vim.env.NVIM_CTRL_S_NAMES_TMP .. '/'
   vim.cmd.edit(root .. 'other.txt')
-  for _, name in ipairs({ '100% #1.txt', 'a#b', '%', 'two words', 'back\\\\ slash', 'a\\\\#c' }) do
+  for _, name in ipairs({ '100% #1.txt', 'a#b', '%', '<cword>', 'a<b>.txt', 'two words', 'back\\\\ slash', 'a\\\\#c' }) do
     vim.ui.input = function(_, callback) callback(root .. name) end
     vim.api.nvim_set_current_buf(vim.api.nvim_create_buf(true, false))
     vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes('<C-s>', true, false, true), 'xt', false)
@@ -2100,7 +2100,7 @@ result=$(_nvim_vscode_keys "
   print(table.concat(names, '|'))
 ")
 _assert_eq "save: a name can have special characters" \
-  '%|100% #1.txt|a#b|a#c|back slash|two words' "$result"
+  '%|100% #1.txt|<cword>|a#b|a#c|a<b>.txt|back slash|two words' "$result"
 
 # A relative Save As name resolves under HOME, so point HOME at a scratch
 # directory instead of writing into the live home or source worktree.

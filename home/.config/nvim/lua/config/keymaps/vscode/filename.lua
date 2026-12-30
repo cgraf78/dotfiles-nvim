@@ -5,7 +5,7 @@ local M = {}
 --- `path` as it has to be written in an argument that Neovim expands.
 function M.escape(path)
   return (
-    path:gsub("(\\*)([`%%#])", function(slashes, character)
+    path:gsub("(\\*)([`%%#<])", function(slashes, character)
       return slashes .. (#slashes % 2 == 0 and "\\" or "") .. character
     end)
   )
