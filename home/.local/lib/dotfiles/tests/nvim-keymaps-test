@@ -2084,6 +2084,24 @@ result=$(_nvim_vscode_keys "
 _assert_eq "save: the prompt completes files and folders" \
   "new=new folder/ new,file|tick=tick\`s/|tick\`=tick\`s/|tick\`s/=tick\`s/inside|none\`/=|new{=|true" "$result"
 
+# A typed name is the name of the file. Only what `:write` needs is taken away.
+NVIM_CTRL_S_NAMES_TMP=$(_tmpdir)
+export NVIM_CTRL_S_NAMES_TMP
+result=$(_nvim_vscode_keys "
+  local root = vim.env.NVIM_CTRL_S_NAMES_TMP .. '/'
+  vim.cmd.edit(root .. 'other.txt')
+  for _, name in ipairs({ '100% #1.txt', 'a#b', '%', 'two words', 'back\\\\ slash', 'a\\\\#c' }) do
+    vim.ui.input = function(_, callback) callback(root .. name) end
+    vim.api.nvim_set_current_buf(vim.api.nvim_create_buf(true, false))
+    vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes('<C-s>', true, false, true), 'xt', false)
+  end
+  local names = vim.fn.readdir(root)
+  table.sort(names)
+  print(table.concat(names, '|'))
+")
+_assert_eq "save: a name can have special characters" \
+  '%|100% #1.txt|a#b|a#c|back slash|two words' "$result"
+
 # A relative Save As name resolves under HOME, so point HOME at a scratch
 # directory instead of writing into the live home or source worktree.
 NVIM_CTRL_S_RELATIVE_HOME=$(_tmpdir)

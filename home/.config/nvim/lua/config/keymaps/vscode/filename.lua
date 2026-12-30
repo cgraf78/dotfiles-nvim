@@ -5,8 +5,8 @@ local M = {}
 --- `path` as it has to be written in an argument that Neovim expands.
 function M.escape(path)
   return (
-    path:gsub("(\\*)`", function(slashes)
-      return slashes .. (#slashes % 2 == 0 and "\\`" or "`")
+    path:gsub("(\\*)([`%%#])", function(slashes, character)
+      return slashes .. (#slashes % 2 == 0 and "\\" or "") .. character
     end)
   )
 end
@@ -30,7 +30,7 @@ end
 --- Complete file names as `completion = "file"` does, for `customlist`.
 function M.complete(lead)
   -- Neovim's own completion does not find these names.
-  if lead:find("`", 1, true) then
+  if lead:find("`", 1, true) or lead:find("^[%%#<]") then
     return list(lead)
   end
   -- A pattern that is not complete yet, such as `a{b`, is an error.
