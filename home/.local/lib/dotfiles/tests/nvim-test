@@ -1524,7 +1524,7 @@ _libraries() {
     end)
     vim.wait(20000, function() return libraries ~= nil end, 5)
     table.sort(libraries)
-    print(table.concat(libraries, "\n"))
+    print(#libraries > 0 and table.concat(libraries, "\n") or "none")
     print((vim.uv.hrtime() - start) / 1e9 < 8 and "in time" or "too late")
   '
 }
@@ -1541,7 +1541,7 @@ chmod +x "$LIBRARIES_BIN/git"
 _assert_eq "shell search: a Git that hangs costs only its own libraries, and little time" \
   $'.local/lib/loader.sh\nin time' "$(PATH="$LIBRARIES_BIN:$PATH" _libraries)"
 _assert_eq "shell search: without the repositories there are no libraries" \
-  $'\nin time' "$(LIBRARIES_HOME=$LIBRARIES_BIN _libraries)"
+  $'none\nin time' "$(LIBRARIES_HOME=$LIBRARIES_BIN _libraries)"
 
 WORKSPACE_ROOT_TMP=$(_tmpdir)
 export WORKSPACE_ROOT_TMP
