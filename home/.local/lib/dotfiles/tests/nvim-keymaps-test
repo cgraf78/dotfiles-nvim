@@ -2047,7 +2047,7 @@ result=$(_nvim_vscode_keys "
   vim.api.nvim_buf_set_lines(0, 0, -1, false, {'new buffer'})
   local prompts = {}
   vim.ui.input = function(opts, callback)
-    prompts[#prompts + 1] = opts.prompt .. '|' .. tostring(opts.completion)
+    prompts[#prompts + 1] = opts.prompt
     callback(vim.env.NVIM_CTRL_S_UNNAMED_FILE)
   end
   vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes('<C-s>', true, false, true), 'xt', false)
@@ -2055,8 +2055,34 @@ result=$(_nvim_vscode_keys "
   print(vim.api.nvim_buf_get_name(0))
   print(table.concat(vim.fn.readfile(vim.env.NVIM_CTRL_S_UNNAMED_FILE), '|'))
 ")
-expected="$(printf 'Save as: |file\n%s\nnew buffer' "$NVIM_CTRL_S_UNNAMED_FILE")"
+expected="$(printf 'Save as: \n%s\nnew buffer' "$NVIM_CTRL_S_UNNAMED_FILE")"
 _assert_eq_realpath_lines "save: Ctrl-S prompts and saves an unnamed buffer" "$expected" "$result"
+
+# Tab completes folders and files, and the completed name can be saved as it is.
+NVIM_CTRL_S_COMPLETE_TMP=$(_tmpdir)
+mkdir "$NVIM_CTRL_S_COMPLETE_TMP/new folder" "$NVIM_CTRL_S_COMPLETE_TMP/tick\`s"
+: >"$NVIM_CTRL_S_COMPLETE_TMP/new,file"
+: >"$NVIM_CTRL_S_COMPLETE_TMP/tick\`s/inside"
+export NVIM_CTRL_S_COMPLETE_TMP
+result=$(_nvim_vscode_keys "
+  local root = vim.env.NVIM_CTRL_S_COMPLETE_TMP .. '/'
+  local seen = {}
+  vim.ui.input = function(opts, callback)
+    for _, typed in ipairs({ 'new', 'tick', 'tick\`', 'tick\`s/', 'none\`/', 'new{' }) do
+      local names = vim.fn.getcompletion(root .. typed, opts.completion)
+      for i, name in ipairs(names) do
+        names[i] = name:sub(#root + 1)
+      end
+      seen[#seen + 1] = typed .. '=' .. table.concat(names, ' ')
+    end
+    callback(vim.fn.getcompletion(root .. 'tick', opts.completion)[1] .. 'a file')
+  end
+  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes('<C-s>', true, false, true), 'xt', false)
+  seen[#seen + 1] = tostring(vim.uv.fs_stat(root .. 'tick\`s/a file') ~= nil)
+  print(table.concat(seen, '|'))
+")
+_assert_eq "save: the prompt completes files and folders" \
+  "new=new folder/ new,file|tick=tick\`s/|tick\`=tick\`s/|tick\`s/=tick\`s/inside|none\`/=|new{=|true" "$result"
 
 # A relative Save As name resolves under HOME, so point HOME at a scratch
 # directory instead of writing into the live home or source worktree.
