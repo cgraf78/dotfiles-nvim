@@ -263,6 +263,33 @@ FAKE_TS_MODE=requires _sync
 _assert_eq "sync: publishes queries of a newly required language without a parser" \
   "0|$plugin/runtime/queries/base" "$rc|$(readlink "$site/queries/base")"
 
+# A parser outside the site directory is not the sync script's to rebuild:
+# Termux once moved its vim parser past Neovim's stock vim queries, and every
+# update then failed on a mismatch no rebuild here could repair. C stands in
+# for such a parser, with a query it rejects.
+_fixture "$fits"
+mkdir -p "$plugin/parser" "$plugin/queries/c"
+cp "${FAKE_TS_PARSER%/*}/c.so" "$plugin/parser/c.so"
+printf '%s\n' "$newer" >"$plugin/queries/c/highlights.scm"
+FAKE_TS_MODE=ok _sync
+_assert_eq "sync: a broken query for a parser it does not manage does not fail it" \
+  "0|r2|rebuilt parsers: lua" "$rc|$(_revision)|$output"
+
+# The same for a parser left in the site directory that the plugin no longer
+# manages (tier 4): the sync script never rebuilds it, so it must not block
+# every update either.
+_fixture "$fits"
+printf 'return {
+  lua = { install_info = { revision = "r2" }, tier = 1 },
+  c = { install_info = { revision = "c1" }, tier = 4 },
+}\n' >"$plugin/lua/nvim-treesitter/parsers.lua"
+cp "${FAKE_TS_PARSER%/*}/c.so" "$site/parser/c.so"
+mkdir -p "$site/queries/c"
+printf '%s\n' "$newer" >"$site/queries/c/highlights.scm"
+FAKE_TS_MODE=ok _sync
+_assert_eq "sync: a broken query for a tier 4 parser does not fail it" \
+  "0|r2|rebuilt parsers: lua" "$rc|$(_revision)|$output"
+
 echo '=== treesitter: update hook ==='
 
 # The hook with a stand-in for the plugin update that moves the plugin to NEW and

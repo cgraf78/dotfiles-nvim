@@ -4,16 +4,21 @@
 --
 -- SITE_DIR/queries links into nvim-treesitter's checkout, so updating the
 -- plugin changes the queries at once while the compiled parsers stay old. This
--- rebuilds the outdated ones in a staging directory and loads every query
--- against them before publishing, so a failed or killed run leaves the installed
--- parsers alone. If a rebuild fails and the new queries need it, the plugin goes
--- back to commit PREVIOUS, provided its queries fit the installed parsers.
+-- rebuilds the outdated ones in a staging directory and loads the managed
+-- parsers' queries against them before publishing, so a failed or killed run
+-- leaves the installed parsers alone. If a rebuild fails and the new queries
+-- need it, the plugin goes back to commit PREVIOUS, provided its queries fit
+-- the installed parsers. A parser outside SITE_DIR is not this script's to
+-- rebuild -- Neovim's own, say, when a package update moves it past the stock
+-- queries -- so its broken queries do not fail the update; `dot doctor`
+-- checks every installed query and names those.
 --
 -- It needs a process of its own: a parser that is already loaded cannot be
 -- replaced, so only a fresh Neovim can test the new ones.
 --
--- Exits 0 when parsers and queries match, 1 when they do not or the plugin was
--- moved back. Prints nothing when there was nothing to do.
+-- Exits 0 when the managed parsers and their queries match, 1 when they do
+-- not or the plugin was moved back. Prints nothing when there was nothing
+-- to do.
 local plugin, site, previous = arg[1], arg[2], arg[3]
 
 -- Editor startup waits up to 5 minutes for the scheduled update's lock, and
@@ -177,7 +182,33 @@ end)
 local failed = stale(staging)
 
 local here = vim.fs.dirname(debug.getinfo(1, "S").source:sub(2))
-local broken = dofile(here .. "/treesitter.lua").broken()
+-- Only broken queries this script can act on fail it (see the header): the
+-- parsers it manages -- in SITE_DIR and wanted by the plugin, so a tier 4 or
+-- dropped language left in SITE_DIR cannot block every update either -- plus
+-- whatever the rebuild just added to staging, parsers and query-only
+-- languages alike, since publishing those is this script's own doing.
+local parsers = require("nvim-treesitter.parsers")
+local installed_langs, managed = {}, {}
+for name in vim.fs.dir(site .. "/parser") do
+  local lang = name:match("^(.*)%.so$")
+  if lang then
+    installed_langs[lang] = true
+  end
+end
+for name in vim.fs.dir(staging .. "/parser") do
+  local lang = name:match("^(.*)%.so$")
+  if lang and (wanted(parsers, lang) or not installed_langs[lang]) then
+    managed[lang] = true
+  end
+end
+for lang in vim.fs.dir(staging .. "/queries") do
+  if not uv.fs_lstat(site .. "/queries/" .. lang) then
+    managed[lang] = true
+  end
+end
+local broken = vim.tbl_filter(function(item)
+  return managed[item.name:match("^[^/]+")]
+end, dofile(here .. "/treesitter.lua").broken())
 -- Of the languages that failed, those whose old parser the new queries rule out.
 local names, needed = {}, {}
 for _, item in ipairs(broken) do
