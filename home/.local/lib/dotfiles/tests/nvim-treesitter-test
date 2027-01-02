@@ -183,6 +183,20 @@ rm "$site/parser-info/lua.revision"
 FAKE_TS_MODE=ok _sync
 _assert_eq "sync: rebuilds a parser whose revision was never recorded" "0|r2" "$rc|$(_revision)"
 
+# Neovim's own queries need not fit its own parsers: a distribution can package
+# them apart. That language is not installed here, so nothing can repair it.
+_fixture "$fits"
+mkdir -p "$plugin/queries/c"
+printf '%s\n' "$newer" >"$plugin/queries/c/highlights.scm"
+FAKE_TS_MODE=ok _sync
+_assert_eq "sync: a broken language of Neovim itself does not fail a rebuild" \
+  "0|r2|rebuilt parsers: lua" "$rc|$(_revision)|$output"
+mkdir -p "$site/queries/c"
+printf r1 >"$site/parser-info/lua.revision"
+FAKE_TS_MODE=ok _sync
+_assert_eq "sync: a broken language that is installed here still does" \
+  "1|queries still broken: c/highlights" "$rc|$output"
+
 # The old commit wanted another parser than the installed one, so going back
 # would not help.
 _fixture "$newer"

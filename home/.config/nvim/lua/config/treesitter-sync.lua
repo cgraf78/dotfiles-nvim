@@ -12,8 +12,8 @@
 -- It needs a process of its own: a parser that is already loaded cannot be
 -- replaced, so only a fresh Neovim can test the new ones.
 --
--- Exits 0 when parsers and queries match, 1 when they do not or the plugin was
--- moved back. Prints nothing when there was nothing to do.
+-- Exits 0 when the parsers and queries in SITE_DIR match, 1 when they do not or
+-- the plugin was moved back. Prints nothing when there was nothing to do.
 local plugin, site, previous = arg[1], arg[2], arg[3]
 
 -- Editor startup waits up to 5 minutes for the scheduled update's lock, and
@@ -177,7 +177,14 @@ end)
 local failed = stale(staging)
 
 local here = vim.fs.dirname(debug.getinfo(1, "S").source:sub(2))
-local broken = dofile(here .. "/treesitter.lua").broken()
+-- Neovim's own parsers and queries can disagree, too, for example where a
+-- distribution packages them apart. Nothing here could repair that, and it must
+-- not fail every rebuild; `dot doctor` reports it.
+local broken = vim.tbl_filter(function(item)
+  local lang = item.name:match("^[^/]+")
+  return uv.fs_lstat(staging .. "/parser/" .. lang .. ".so") ~= nil
+    or uv.fs_lstat(staging .. "/queries/" .. lang) ~= nil
+end, (dofile(here .. "/treesitter.lua").broken()))
 -- Of the languages that failed, those whose old parser the new queries rule out.
 local names, needed = {}, {}
 for _, item in ipairs(broken) do
